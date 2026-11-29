@@ -1035,6 +1035,12 @@ export class FaustBaseWebAudioDsp implements IFaustBaseWebAudioDsp {
             registerPath(item.label);
             this.fDescriptor.push(item);
             if (!item.meta) return;
+            // A button or a checkbox has no min/max in the DSP JSON: MIDI drives
+            // it over 0..1, as the C++ MidiUI does (addGenericZone(zone, 0, 1)).
+            // Without these defaults, remap() gave NaN for a [midi:ctrl] or
+            // [midi:pitchwheel] button (grame-cncm/faustide#62).
+            const min = (item.min as number) ?? 0;
+            const max = (item.max as number) ?? 1;
             item.meta.forEach((meta) => {
                 const { midi, acc, gyr } = meta;
                 // Parse 'midi' metadata
@@ -1047,16 +1053,16 @@ export class FaustBaseWebAudioDsp implements IFaustBaseWebAudioDsp {
                             this.fPitchwheelLabel.push({
                                 path: item.address,
                                 chan: parseInt(matched[1]),
-                                min: item.min as number,
-                                max: item.max as number
+                                min,
+                                max
                             });
                             // "pitchwheel"
                         } else {
                             this.fPitchwheelLabel.push({
                                 path: item.address,
                                 chan: 0,
-                                min: item.min as number,
-                                max: item.max as number
+                                min,
+                                max
                             });
                         }
                     } else {
@@ -1080,15 +1086,15 @@ export class FaustBaseWebAudioDsp implements IFaustBaseWebAudioDsp {
                             this.fCtrlLabel[parseInt(matched2[1])].push({
                                 path: item.address,
                                 chan: parseInt(matched2[2]),
-                                min: item.min as number,
-                                max: item.max as number
+                                min,
+                                max
                             });
                         } else if (matched1) {
                             this.fCtrlLabel[parseInt(matched1[1])].push({
                                 path: item.address,
                                 chan: 0,
-                                min: item.min as number,
-                                max: item.max as number
+                                min,
+                                max
                             });
                         } else if (matchedKey) {
                             const note = parseInt(matchedKey[1]);
@@ -1098,8 +1104,8 @@ export class FaustBaseWebAudioDsp implements IFaustBaseWebAudioDsp {
                             this.fMidiKeyLabel[note].push({
                                 path: item.address,
                                 chan: channel,
-                                min: (item.min as number) ?? 0,
-                                max: (item.max as number) ?? 1
+                                min,
+                                max
                             });
                         } else if (matchedKeyOn) {
                             const note = parseInt(matchedKeyOn[1]);
@@ -1109,8 +1115,8 @@ export class FaustBaseWebAudioDsp implements IFaustBaseWebAudioDsp {
                             this.fMidiKeyOnLabel[note].push({
                                 path: item.address,
                                 chan: channel,
-                                min: (item.min as number) ?? 0,
-                                max: (item.max as number) ?? 1
+                                min,
+                                max
                             });
                         } else if (matchedKeyOff) {
                             const note = parseInt(matchedKeyOff[1]);
@@ -1120,8 +1126,8 @@ export class FaustBaseWebAudioDsp implements IFaustBaseWebAudioDsp {
                             this.fMidiKeyOffLabel[note].push({
                                 path: item.address,
                                 chan: channel,
-                                min: (item.min as number) ?? 0,
-                                max: (item.max as number) ?? 1
+                                min,
+                                max
                             });
                         }
                     }
