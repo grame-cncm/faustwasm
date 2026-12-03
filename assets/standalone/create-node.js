@@ -210,35 +210,62 @@ async function createFaustUI(divFaustUI, faustNode) {
 
 /**
  * Request permission to use motion and orientation sensors.
+ *
+ * iOS (13 and later) only shows its permission prompt while a user activation
+ * is current, and what counts as current has changed between iOS versions:
+ * after an `await`, the request is granted a prompt on some versions and
+ * rejected with `NotAllowedError` on others. So call this first in a
+ * `touchend`, `click` or `keydown` handler, before anything is awaited, and
+ * await only its result. For the same reason both requests are made here
+ * synchronously, rather than the second after the first has been answered:
+ * iOS asks once for both (Motion & Orientation Access) and answers the second
+ * from the same decision.
+ *
+ * @returns {Promise<"granted" | "denied" | "prompt" | "not-required">} the
+ * outcome: "prompt" when the request failed without an answer (typically no
+ * user activation), so that it can be made again on the next gesture;
+ * "not-required" where the browser has no such permission (Android, desktop).
  */
-async function requestPermissions() {
-
-    // Explicitly request permission on iOS before calling startSensors()
-    if (typeof window.DeviceMotionEvent !== "undefined" && typeof window.DeviceMotionEvent.requestPermission === "function") {
-        try {
-            const permissionState = await window.DeviceMotionEvent.requestPermission();
-            if (permissionState !== "granted") {
-                console.warn("Motion sensor permission denied.");
-            } else {
-                console.log("Motion sensor permission granted.");
+function requestPermissions() {
+    // Chrome (Android too) answers "denied" rather than throwing when there
+    // is no user activation, for instance on the touchend that ends a scroll:
+    // that is no answer either. Where navigator.userActivation is missing
+    // (iOS before 16.4), a request without activation throws.
+    const active = navigator.userActivation ? navigator.userActivation.isActive : true;
+    /**
+     * @param {any} EventClass - DeviceMotionEvent or DeviceOrientationEvent
+     * @param {string} name - For the console
+     * @returns {Promise<string> | null}
+     */
+    const request = (EventClass, name) => {
+        if (typeof EventClass === "undefined" || typeof EventClass.requestPermission !== "function") return null;
+        // The executor runs synchronously: the request is made now, and a
+        // synchronous throw becomes a rejection
+        return new Promise((resolve) => resolve(EventClass.requestPermission())).then(
+            (state) => {
+                if (state === "granted") {
+                    console.log(`${name} sensor permission granted.`);
+                } else if (!active) {
+                    console.warn(`${name} sensor permission not asked: no user activation.`);
+                    return "prompt";
+                } else {
+                    console.warn(`${name} sensor permission denied.`);
+                }
+                return state;
+            },
+            (error) => {
+                console.error(`Error requesting ${name.toLowerCase()} sensor permission:`, error);
+                return "prompt";
             }
-        } catch (error) {
-            console.error("Error requesting motion sensor permission:", error);
-        }
-    }
-
-    if (typeof window.DeviceOrientationEvent !== "undefined" && typeof window.DeviceOrientationEvent.requestPermission === "function") {
-        try {
-            const permissionState = await window.DeviceOrientationEvent.requestPermission();
-            if (permissionState !== "granted") {
-                console.warn("Orientation sensor permission denied.");
-            } else {
-                console.log("Orientation sensor permission granted.");
-            }
-        } catch (error) {
-            console.error("Error requesting orientation sensor permission:", error);
-        }
-    }
+        );
+    };
+    const requests = [
+        request(window.DeviceMotionEvent, "Motion"),
+        request(window.DeviceOrientationEvent, "Orientation"),
+    ].filter((r) => r !== null);
+    if (requests.length === 0) return Promise.resolve("not-required");
+    return Promise.all(requests).then((states) =>
+        states.includes("denied") ? "denied" : states.includes("prompt") ? "prompt" : "granted");
 }
 
 /**

@@ -17,7 +17,18 @@
  * - `stopped` — when audio/MIDI/sensors are deactivated.
  * - `destroy` — after teardown completes.
  * - `error` — when an operational error occurs; payload in `event.detail.error`.
+ *
+ * ## iOS
+ * Whatever has to happen inside a user activation (resuming the context,
+ * asking for the motion sensors) is started synchronously by
+ * {@link FaustPWA#resumeAudioContext} and {@link FaustPWA#activateMIDISensors}:
+ * call them first in a `touchend`, `click` or `keydown` handler, before
+ * anything is awaited. `create-node.js` is imported statically for that
+ * reason: a dynamic import before the permission request is an `await` that
+ * some iOS versions take as the end of the user activation.
  */
+
+import { createFaustNode, createFaustUI, createKey2MIDI, connectToAudioInput, requestPermissions } from "./create-node.js";
 
 /**
  * @typedef {import("./faustwasm").FaustAudioWorkletNode} FaustAudioWorkletNode
@@ -34,6 +45,10 @@
  * @property {boolean} [useScriptProcessor=false] - Fallback to ScriptProcessorNode mode.
  * @property {number} [bufferSize=512] - Buffer size for ScriptProcessorNode mode.
  * @property {HTMLElement | null} uiContainer - Where to render the Faust UI (optional).
+ * @property {string | null} [audioSessionType] - The `navigator.audioSession.type` to set
+ *   (Safari only), or `null` to leave it alone. By default "playback", or
+ *   "play-and-record" for a DSP with inputs: both keep the sound when the
+ *   iPhone's ring/silent switch is on silent, which mutes Web Audio otherwise.
  */
 
 /**
@@ -75,6 +90,20 @@ export class FaustPWA {
         this.fActive.sensors = false;
         this.fActive.midi = false;
         this.fActive.audioConnected = false;
+        this.fActive.audioInput = false;
+
+        /**
+         * The activation in progress or done, shared by the several events of
+         * one tap (touchend then click) and by every later tap.
+         * @private @type {Promise<void> | null}
+         */
+        this.fActivation = null;
+
+        /**
+         * Outcome of the last sensor permission request, undefined before any.
+         * @private @type {"granted" | "denied" | "prompt" | "not-required" | undefined}
+         */
+        this.fSensorPermission = undefined;
 
         // Keyboard to MIDI handing
         this.fKeyboard2MIDI = null;
@@ -137,10 +166,7 @@ export class FaustPWA {
     }
 
     // Function to start Keyboard to MIDI
-    async startKeyboard2MIDI() {
-        // Import the create-node module
-        const { createKey2MIDI } = await import("./create-node.js");
-
+    startKeyboard2MIDI() {
         // Played on the received channel, so that it is heard once one is chosen
         this.fKeyboard2MIDI = createKey2MIDI((event) => this.fFaustNode.midiMessage(event),
             this.fFaustNode.getMidiChannel() || 1);
@@ -201,11 +227,11 @@ export class FaustPWA {
      * Choose the default audio backend for the current runtime.
      *
      * AudioWorklet is always preferred. ScriptProcessor is only requested up
-     * front when the runtime has no AudioWorklet support at all. iOS/WebKit
-     * cases where an AudioWorklet graph is created but stays silent are handled
-     * at node-creation time by the AudioWorklet→ScriptProcessor retry in
-     * `createFaustNode`, so no preemptive iOS heuristic is needed here. The
-     * explicit `useScriptProcessor` option still overrides this default.
+     * front when the runtime has no AudioWorklet support at all (iOS before
+     * 14.5). When creating the AudioWorklet node throws, `createFaustNode`
+     * retries with ScriptProcessor; an AudioWorklet node that is created but
+     * stays silent is not detected. The explicit `useScriptProcessor` option
+     * still overrides this default.
      *
      * @returns {boolean} True only when AudioWorklet is unavailable.
      */
@@ -237,34 +263,106 @@ export class FaustPWA {
         }
     }
 
-    // Synchronous function to resume AudioContext, to be called first in the synchronous event listener
+    /**
+     * Set `navigator.audioSession.type` (Safari 16.4 and later).
+     *
+     * iOS gives Web Audio the "ambient" session by default, which the
+     * ring/silent switch mutes: on a phone set to silent, the app plays
+     * nothing. "playback" and "play-and-record" are not muted. A DSP with
+     * inputs gets "play-and-record", the type its microphone needs. The
+     * `audioSessionType` option overrides the choice, `null` disables it.
+     */
+    setAudioSessionType() {
+        const session = navigator.audioSession;
+        if (!session || this.fOptions.audioSessionType === null) return;
+        const type = this.fOptions.audioSessionType
+            ?? (this.fFaustNode && this.fFaustNode.numberOfInputs > 0 ? "play-and-record" : "playback");
+        try {
+            if (session.type !== type) session.type = type;
+        } catch (error) {
+            console.warn(`Cannot set the audio session type to "${type}".`, error);
+        }
+    }
+
+    /**
+     * Resume the AudioContext. Its work is started synchronously: call it
+     * first in a user activation handler.
+     *
+     * Also resumes from "interrupted", the non-standard state iOS leaves the
+     * context in after a phone call, Siri, a locked screen or the app going to
+     * the background: checking only for "suspended" leaves it silent until the
+     * app is relaunched.
+     *
+     * @returns {Promise<AudioContextState | string>} the state once resumed
+     */
     resumeAudioContext() {
+        const state = this.fAudioContext.state;
+        if (state === 'running' || state === 'closed') return Promise.resolve(state);
         this.unlockAudioOutput();
-        if (this.fAudioContext.state === 'suspended') {
-            return this.fAudioContext.resume().then(() => {
-                console.log('AudioContext resumed successfully');
-                return this.fAudioContext.state;
-            }).catch(error => {
-                console.error('Error when resuming AudioContext:', error);
-                throw error;
+        return this.fAudioContext.resume().then(() => {
+            console.log('AudioContext resumed successfully');
+            return this.fAudioContext.state;
+        }).catch(error => {
+            console.error('Error when resuming AudioContext:', error);
+            throw error;
+        });
+    }
+
+    /**
+     * Suspend the AudioContext, from "interrupted" too: suspending it before
+     * the page is hidden and resuming it when it is shown again is what WebKit
+     * advises against a context iOS does not bring back by itself.
+     */
+    async suspendAudioContext() {
+        const state = this.fAudioContext.state;
+        if (state === 'running' || state === 'interrupted') {
+            try {
+                await this.fAudioContext.suspend();
+            } catch (error) {
+                console.warn('Error when suspending AudioContext:', error);
+            }
+        }
+    }
+
+    /**
+     * Activate the audio output, the sensors, MIDI and the audio input.
+     *
+     * Call it first in a user activation handler: the sensor permission
+     * request is made synchronously, before anything is awaited, which is
+     * the only order every iOS version accepts. The several events of one tap,
+     * and every later tap, share one activation: the permission is asked once,
+     * the microphone opened once. If the permission request failed without an
+     * answer (no user activation), the next gesture makes it again.
+     *
+     * @returns {Promise<void>}
+     */
+    activateMIDISensors() {
+        if (!this.fActivation) {
+            this.fActivation = this.activateMIDISensorsAux().catch((error) => {
+                this.fActivation = null;
+                console.error("Error when activating MIDI and sensors:", error);
+                this.dispatch('error', { error });
             });
         }
-        return Promise.resolve(this.fAudioContext.state);
+        return this.fActivation;
     }
 
-    // Asynchronous function to suspend AudioContext
-    async suspendAudioContext() {
-        // Suspend the AudioContext
-        if (this.fAudioContext.state === 'running') {
-            await this.fAudioContext.suspend();
-        }
+    /**
+     * Activate again after the page was hidden, without a user activation:
+     * only once the sensor permission has been answered, since asking it
+     * needs one. Before that, the next gesture activates.
+     *
+     * @returns {Promise<void>}
+     */
+    reactivateMIDISensors() {
+        if (this.fSensorPermission === undefined || this.fSensorPermission === "prompt") return Promise.resolve();
+        return this.activateMIDISensors();
     }
 
-    // Function to activate MIDI and Sensors on user interaction
-    async activateMIDISensors() {
-
-        // Import the create-node module
-        const { connectToAudioInput, requestPermissions } = await import("./create-node.js");
+    /** @private */
+    async activateMIDISensorsAux() {
+        // First, before any await
+        const permission = requestPermissions();
 
         // Connect the Faust node to the audio output before optional permissions
         // so a denied MIDI/sensor/input permission cannot leave a synth silent.
@@ -273,8 +371,7 @@ export class FaustPWA {
             this.fActive.audioConnected = true;
         }
 
-        // Request permission for sensors
-        await requestPermissions();
+        this.fSensorPermission = await permission;
 
         // Activate sensor listeners
         if (!this.fActive.sensors) {
@@ -285,22 +382,31 @@ export class FaustPWA {
         // Initialize the MIDI setup
         if (!this.fActive.midi) {
             this.startMIDI();
-            await this.startKeyboard2MIDI();
+            this.startKeyboard2MIDI();
             this.fActive.midi = true;
         }
 
-        // Connect the Faust node to the audio input
-        if (this.fFaustNode.numberOfInputs > 0) {
+        // Connect the Faust node to the audio input, once: on iOS a new
+        // capture mutes the previous one, and each connection adds its level
+        if (this.fFaustNode.numberOfInputs > 0 && !this.fActive.audioInput) {
+            this.fActive.audioInput = true;
             try {
                 await connectToAudioInput(this.fAudioContext, null, this.fFaustNode, null);
             } catch (error) {
+                this.fActive.audioInput = false;
                 console.error("Error when connecting audio input:", error);
             }
         }
+
+        // No answer to the permission request: let the next gesture ask again
+        if (this.fSensorPermission === "prompt") this.fActivation = null;
     }
 
     // Function to deactivate MIDI and Sensors on user interaction
     async deactivateMIDISensors() {
+
+        // The next activation starts afresh
+        this.fActivation = null;
 
         // Deactivate sensor listeners
         if (this.fActive.sensors) {
@@ -323,8 +429,6 @@ export class FaustPWA {
     async create() {
 
         try {
-            const { createFaustNode, createFaustUI } = await import('./create-node.js');
-
             // Create the Faust node
             const result = await createFaustNode(
                 this.fAudioContext,
@@ -336,6 +440,9 @@ export class FaustPWA {
 
             this.fFaustNode = result.faustNode;  // Assign to the global variable
             if (!this.fFaustNode) throw new Error("Faust DSP not compiled");
+
+            // Once the node is known: its inputs decide the type
+            this.setAudioSessionType();
 
             // '?midichannel=N' in the page URL overrides the DSP's
             // [midichannel:N] option: receive only MIDI channel N (1..16, 0 for all)
@@ -380,11 +487,12 @@ export class FaustPWA {
     * @returns {Promise<void>}
     */
     async start() {
-        // Resume AudioContext synchronously
-        await this.resumeAudioContext();
-        
-        // Launch the activation of MIDI and Sensors
-        await this.activateMIDISensors();
+        // Both started before anything is awaited, so that both happen inside
+        // the user activation that called start()
+        const resumed = this.resumeAudioContext();
+        const activated = this.activateMIDISensors();
+        await resumed;
+        await activated;
 
         // Dispatch the started event
         this.dispatch('started', { when: this.audioContext.currentTime });

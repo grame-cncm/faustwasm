@@ -63,7 +63,11 @@ serviceWorkerGlobalScope.addEventListener("install", (event) => {
         const cache = await caches.open(CACHE_NAME);
         const resources = (FAUST_DSP_VOICES && FAUST_DSP_HAS_EFFECT) ? POLY_EFFECT_RESOURCES : (FAUST_DSP_VOICES ? POLY_RESOURCES : MONO_RESOURCES);
         try {
-            return cache.addAll(resources);
+            // faust-pwa.js only exists in a PWA (faust2wasm -pwa), which
+            // shares this service worker with the standalone page: cached when
+            // present, without failing the install when absent
+            const optional = cache.add("./faust-pwa.js").catch(() => { });
+            return Promise.all([cache.addAll(resources), optional]);
         } catch (error) {
             console.error("Failed to cache resources during install:", error);
         }

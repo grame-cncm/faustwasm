@@ -46,10 +46,16 @@ $buttonDsp.disabled = true;
 // Declare faustNode as a global variable
 let faustNode;
 
+// requestPermissions from create-node.js, once loaded: the button handler
+// cannot import it itself, since that would await before the request
+let requestPermissions = null;
+
 // Called at load time
 (async () => {
 
-    const { createFaustNode, createKey2MIDI, connectToAudioInput, createFaustUI } = await import("./create-node.js");
+    const createNode = await import("./create-node.js");
+    const { createFaustNode, createKey2MIDI, connectToAudioInput, createFaustUI } = createNode;
+    requestPermissions = createNode.requestPermissions;
 
     /**
     * @param {FaustAudioWorkletNode} faustNode 
@@ -193,24 +199,42 @@ let sensorHandlersBound = false;
 // Activate AudioContext and Sensors on user interaction
 $buttonDsp.onclick = async () => {
 
-    // Import the requestPermissions function
-    const { requestPermissions } = await import("./create-node.js");
+    // Both started first, before anything is awaited: iOS only accepts the
+    // sensor permission request and the context resume inside the user
+    // activation, and some versions take any await as its end
+    const permission = requestPermissions ? requestPermissions() : Promise.resolve();
+
+    // iOS (Safari 16.4 and later): Web Audio's default "ambient" session is
+    // muted by the ring/silent switch, "playback" and "play-and-record" are not
+    if (navigator.audioSession) {
+        const type = faustNode && faustNode.numberOfInputs > 0 ? "play-and-record" : "playback";
+        try {
+            if (navigator.audioSession.type !== type) navigator.audioSession.type = type;
+        } catch (error) {
+            console.warn(`Cannot set the audio session type to "${type}".`, error);
+        }
+    }
+
+    // Activate or suspend the AudioContext: resumed from "suspended" and from
+    // "interrupted", the non-standard state iOS leaves it in after a phone
+    // call, Siri or the app going to the background
+    let change = Promise.resolve();
+    if (audioContext.state === "running") {
+        $buttonDsp.textContent = "Suspended";
+        change = audioContext.suspend();
+    } else if (audioContext.state !== "closed") {
+        $buttonDsp.textContent = "Running";
+        change = audioContext.resume();
+    }
 
     // Request permission for sensors
-    await requestPermissions();
+    await permission;
 
     // Activate sensor listeners
-    if (!sensorHandlersBound) {
+    if (!sensorHandlersBound && faustNode) {
         await faustNode.startSensors();
         sensorHandlersBound = true;
     }
 
-    // Activate or suspend the AudioContext
-    if (audioContext.state === "running") {
-        $buttonDsp.textContent = "Suspended";
-        await audioContext.suspend();
-    } else if (audioContext.state === "suspended") {
-        $buttonDsp.textContent = "Running";
-        await audioContext.resume();
-    }
+    await change;
 }

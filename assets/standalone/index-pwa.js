@@ -40,36 +40,48 @@ const FAUST_DSP_VOICES = 0;
     // Create PWA and UI
     await pwa.create();
 
-    // Event listener to handle user interaction. The whole start sequence is
-    // launched from the event handler rather than split across delayed tasks so
-    // iOS keeps it associated with the user activation.
+    // Event listener to handle user interaction. Both calls start their work
+    // synchronously, with nothing awaited before them, so that iOS keeps the
+    // context resume and the sensor permission request inside the user
+    // activation. Kept for the life of the page: a tap is also what resumes a
+    // context iOS interrupted (phone call, Siri) while the page stayed visible.
+    // Repeated calls are cheap: the activation is shared, and resuming a
+    // running context does nothing.
     function handleUserInteraction() {
-     
+
         // Resume AudioContext synchronously
         pwa.resumeAudioContext();
 
         // Activate MIDI and Sensors
         pwa.activateMIDISensors();
-   }
+    }
 
-    // Register several activation events because iOS standalone PWAs do not
-    // behave identically across versions: some fire pointer events reliably,
-    // others are more consistent with touchend or click.
-    window.addEventListener('pointerdown', handleUserInteraction, { passive: true });
+    // Only the events that grant a user activation on a touch screen as well:
+    // touchend (iOS), click, keydown. pointerdown and touchstart do not when
+    // the pointer is a finger, so a permission request made from them is
+    // rejected, and iOS may then deny the next one without asking.
     window.addEventListener('touchend', handleUserInteraction, { passive: true });
     window.addEventListener('click', handleUserInteraction);
-    window.addEventListener('touchstart', handleUserInteraction);
     window.addEventListener('keydown', handleUserInteraction);
 
-    // Deactivate AudioContext, MIDI and Sensors on user interaction
-    window.addEventListener('visibilitychange', function () {
-        if (window.visibilityState === 'hidden') {
+    // Suspend AudioContext, MIDI and Sensors when the page is hidden, and
+    // bring them back when it is shown again
+    document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'hidden') {
 
             // Suspend AudioContext
             pwa.suspendAudioContext();
 
             // Deactivate MIDI and Sensors
             pwa.deactivateMIDISensors();
+        } else {
+
+            // Allowed without a gesture once the context has been started by
+            // one; otherwise the next tap does it
+            pwa.resumeAudioContext().catch(() => { });
+
+            // Only if the sensor permission was already answered
+            pwa.reactivateMIDISensors();
         }
     });
 
