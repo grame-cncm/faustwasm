@@ -130,12 +130,15 @@ const copyWebPWAAssets = (outputDir, dspName, poly = false, effect = false) => {
     console.log(`Writing assets files.`);
     fs.mkdirSync(outputDir, { recursive: true });
 
-    // Define find and replace patterns
+    // Define find and replace patterns; the service worker caches the
+    // faust-pwa.js the page imports
     const findAndReplace = [
         'FAUST_DSP_NAME',
         dspName,
         'VERSION_DATE',
-        versionDate()
+        versionDate(),
+        'FAUST_DSP_PWA = false',
+        'FAUST_DSP_PWA = true'
     ];
 
     if (poly)

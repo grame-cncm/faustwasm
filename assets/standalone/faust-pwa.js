@@ -31,6 +31,16 @@
 import { createFaustNode, createFaustUI, createKey2MIDI, connectToAudioInput, requestPermissions } from "./create-node.js";
 
 /**
+ * The input channels of the DSP of a node. Not `numberOfInputs`, which
+ * counts Web Audio ports: a ScriptProcessorNode always has one, whatever the
+ * DSP.
+ *
+ * @param {{ getNumInputs?: () => number } | null} node
+ * @returns {number}
+ */
+const dspInputs = (node) => (node && typeof node.getNumInputs === "function" ? node.getNumInputs() : 0);
+
+/**
  * @typedef {import("./faustwasm").FaustAudioWorkletNode} FaustAudioWorkletNode
  * @typedef {import("./faustwasm").FaustDspMeta} FaustDspMeta
  * @typedef {import("./faustwasm").FaustUIDescriptor} FaustUIDescriptor
@@ -90,7 +100,6 @@ export class FaustPWA {
         this.fActive.sensors = false;
         this.fActive.midi = false;
         this.fActive.audioConnected = false;
-        this.fActive.audioInput = false;
 
         /**
          * The activation in progress or done, shared by the several events of
@@ -100,10 +109,33 @@ export class FaustPWA {
         this.fActivation = null;
 
         /**
+         * Counts the deactivations: an activation that finds it changed when
+         * the permission answer comes was overtaken by the page being hidden.
+         * @private @type {number}
+         */
+        this.fGeneration = 0;
+
+        /**
+         * The sensor permission request in flight, or its answer: kept
+         * whatever the visibility of the page when it comes, and reused.
+         * Null before any request, and after one that got no answer.
+         * @private @type {Promise<string> | null}
+         */
+        this.fPermission = null;
+
+        /**
          * Outcome of the last sensor permission request, undefined before any.
          * @private @type {"granted" | "denied" | "prompt" | "not-required" | undefined}
          */
         this.fSensorPermission = undefined;
+
+        /**
+         * The microphone opening in flight, or its connected source: shared by
+         * close taps, reused once connected, dropped when it fails so that the
+         * next gesture tries again.
+         * @private @type {Promise<MediaStreamAudioSourceNode | null> | null}
+         */
+        this.fAudioInput = null;
 
         // Keyboard to MIDI handing
         this.fKeyboard2MIDI = null;
@@ -276,7 +308,7 @@ export class FaustPWA {
         const session = navigator.audioSession;
         if (!session || this.fOptions.audioSessionType === null) return;
         const type = this.fOptions.audioSessionType
-            ?? (this.fFaustNode && this.fFaustNode.numberOfInputs > 0 ? "play-and-record" : "playback");
+            ?? (dspInputs(this.fFaustNode) > 0 ? "play-and-record" : "playback");
         try {
             if (session.type !== type) session.type = type;
         } catch (error) {
@@ -332,37 +364,88 @@ export class FaustPWA {
      * the only order every iOS version accepts. The several events of one tap,
      * and every later tap, share one activation: the permission is asked once,
      * the microphone opened once. If the permission request failed without an
-     * answer (no user activation), the next gesture makes it again.
+     * answer (no user activation), the next gesture makes it again; if the
+     * microphone failed to open, the next gesture opens it, and only it.
      *
      * @returns {Promise<void>}
      */
     activateMIDISensors() {
         if (!this.fActivation) {
-            this.fActivation = this.activateMIDISensorsAux().catch((error) => {
+            this.fActivation = this.activateMIDISensorsAux(this.fGeneration).catch((error) => {
                 this.fActivation = null;
                 console.error("Error when activating MIDI and sensors:", error);
                 this.dispatch('error', { error });
             });
+            return this.fActivation;
         }
-        return this.fActivation;
+        // Running or done: only a microphone that failed to open may need
+        // another try
+        return this.fActivation.then(() => this.openAudioInput()).then(() => { });
     }
 
     /**
      * Activate again after the page was hidden, without a user activation:
-     * only once the sensor permission has been answered, since asking it
-     * needs one. Before that, the next gesture activates.
+     * once the sensor permission has been asked and answered (or while the
+     * answer is still to come), reusing that answer, since asking needs a
+     * user activation. Before that, the next gesture activates.
      *
      * @returns {Promise<void>}
      */
     reactivateMIDISensors() {
-        if (this.fSensorPermission === undefined || this.fSensorPermission === "prompt") return Promise.resolve();
+        if (!this.fPermission) return Promise.resolve();
         return this.activateMIDISensors();
     }
 
-    /** @private */
-    async activateMIDISensorsAux() {
+    /**
+     * The sensor permission, asked at most once: a request in flight is
+     * shared, an answer kept and reused, and only no answer (no user
+     * activation) lets the next call ask again. When it has to ask, it does
+     * so synchronously: call it inside a user activation.
+     *
+     * @private
+     * @returns {Promise<string>}
+     */
+    askSensorPermission() {
+        if (!this.fPermission) {
+            this.fPermission = requestPermissions().then((answer) => {
+                this.fSensorPermission = answer;
+                if (answer === "prompt") this.fPermission = null;
+                return answer;
+            });
+        }
+        return this.fPermission;
+    }
+
+    /**
+     * Connect the microphone to a DSP that has input channels, once: on iOS a
+     * new capture mutes the previous one, and each connection adds its level.
+     * Close taps share the opening in flight; one that failed (a device busy,
+     * a permission dismissed) is forgotten, so that the next gesture tries
+     * again.
+     *
+     * @private
+     * @returns {Promise<MediaStreamAudioSourceNode | null>}
+     */
+    openAudioInput() {
+        if (dspInputs(this.fFaustNode) === 0) return Promise.resolve(null);
+        if (!this.fAudioInput) {
+            this.fAudioInput = connectToAudioInput(this.fAudioContext, null, this.fFaustNode, null)
+                .catch((error) => {
+                    this.fAudioInput = null;
+                    console.error("Error when connecting audio input:", error);
+                    return null;
+                });
+        }
+        return this.fAudioInput;
+    }
+
+    /**
+     * @private
+     * @param {number} generation - this.fGeneration when the activation began
+     */
+    async activateMIDISensorsAux(generation) {
         // First, before any await
-        const permission = requestPermissions();
+        const permission = this.askSensorPermission();
 
         // Connect the Faust node to the audio output before optional permissions
         // so a denied MIDI/sensor/input permission cannot leave a synth silent.
@@ -371,7 +454,11 @@ export class FaustPWA {
             this.fActive.audioConnected = true;
         }
 
-        this.fSensorPermission = await permission;
+        await permission;
+
+        // Hidden while the answer was awaited: it is kept, and the listeners
+        // wait for the page to be shown again (reactivateMIDISensors)
+        if (generation !== this.fGeneration) return;
 
         // Activate sensor listeners
         if (!this.fActive.sensors) {
@@ -386,17 +473,7 @@ export class FaustPWA {
             this.fActive.midi = true;
         }
 
-        // Connect the Faust node to the audio input, once: on iOS a new
-        // capture mutes the previous one, and each connection adds its level
-        if (this.fFaustNode.numberOfInputs > 0 && !this.fActive.audioInput) {
-            this.fActive.audioInput = true;
-            try {
-                await connectToAudioInput(this.fAudioContext, null, this.fFaustNode, null);
-            } catch (error) {
-                this.fActive.audioInput = false;
-                console.error("Error when connecting audio input:", error);
-            }
-        }
+        await this.openAudioInput();
 
         // No answer to the permission request: let the next gesture ask again
         if (this.fSensorPermission === "prompt") this.fActivation = null;
@@ -405,8 +482,10 @@ export class FaustPWA {
     // Function to deactivate MIDI and Sensors on user interaction
     async deactivateMIDISensors() {
 
-        // The next activation starts afresh
+        // The next activation starts afresh, and one still waiting for the
+        // permission answer will not start the listeners
         this.fActivation = null;
+        this.fGeneration += 1;
 
         // Deactivate sensor listeners
         if (this.fActive.sensors) {
@@ -414,7 +493,7 @@ export class FaustPWA {
             this.fActive.sensors = false;
         }
 
-        // Deactivate the MIDI setup
+        // Deactivate the MIDI setup: the keyboard releases the notes it holds
         if (this.fActive.midi && this.fOptions.voices > 0) {
             this.stopMIDI();
             this.stopKeyboard2MIDI();

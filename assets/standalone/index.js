@@ -181,8 +181,9 @@ let requestPermissions = null;
     // Connect the Faust node to the audio output
     faustNode.connect(audioContext.destination);
 
-    // Build the audio device menu
-    if (faustNode.numberOfInputs > 0) await buildAudioDeviceMenu(faustNode);
+    // Build the audio device menu, for a DSP with input channels (not
+    // numberOfInputs: a ScriptProcessorNode always has one port)
+    if (faustNode.getNumInputs() > 0) await buildAudioDeviceMenu(faustNode);
     else $spanAudioInput.hidden = true;
 
     // Build the MIDI device menu
@@ -207,7 +208,7 @@ $buttonDsp.onclick = async () => {
     // iOS (Safari 16.4 and later): Web Audio's default "ambient" session is
     // muted by the ring/silent switch, "playback" and "play-and-record" are not
     if (navigator.audioSession) {
-        const type = faustNode && faustNode.numberOfInputs > 0 ? "play-and-record" : "playback";
+        const type = faustNode && faustNode.getNumInputs() > 0 ? "play-and-record" : "playback";
         try {
             if (navigator.audioSession.type !== type) navigator.audioSession.type = type;
         } catch (error) {

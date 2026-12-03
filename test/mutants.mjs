@@ -263,8 +263,8 @@ const MUTANTS = [
     {
         what: 'the PWA awaits before asking for the sensors (refused on some iOS versions)',
         file: 'assets/standalone/faust-pwa.js',
-        from: '        // First, before any await\n        const permission = requestPermissions();',
-        to: '        await import("./create-node.js");\n        const permission = requestPermissions();',
+        from: '        // First, before any await\n        const permission = this.askSensorPermission();',
+        to: '        await import("./create-node.js");\n        const permission = this.askSensorPermission();',
         tests: 'test/cli/pwa-activation.test.mjs'
     },
     {
@@ -282,17 +282,73 @@ const MUTANTS = [
         tests: 'test/cli/pwa-activation.test.mjs'
     },
     {
-        what: 'a sensor request that got no answer is never made again',
+        what: 'a sensor request that got no answer is never made again (activation kept)',
         file: 'assets/standalone/faust-pwa.js',
         from: '        if (this.fSensorPermission === "prompt") this.fActivation = null;',
         to: '',
         tests: 'test/cli/pwa-activation.test.mjs'
     },
     {
+        what: 'a sensor request that got no answer is never made again (answer kept)',
+        file: 'assets/standalone/faust-pwa.js',
+        from: '                if (answer === "prompt") this.fPermission = null;\n',
+        to: '',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'shown again, the PWA asks for the sensors again instead of reusing the answer',
+        file: 'assets/standalone/faust-pwa.js',
+        from: '        if (!this.fPermission) {\n            this.fPermission = requestPermissions()',
+        to: '        if (true) {\n            this.fPermission = requestPermissions()',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'a permission answered while the page is hidden starts the listeners',
+        file: 'assets/standalone/faust-pwa.js',
+        from: '        if (generation !== this.fGeneration) return;\n',
+        to: '',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'the PWA activates when shown although the sensors were never asked for',
+        file: 'assets/standalone/faust-pwa.js',
+        from: '        if (!this.fPermission) return Promise.resolve();\n',
+        to: '',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'shown again before the permission answer, the PWA starts nothing',
+        file: 'assets/standalone/faust-pwa.js',
+        from: '        if (!this.fPermission) return Promise.resolve();',
+        to: '        if (this.fSensorPermission === undefined || this.fSensorPermission === "prompt") return Promise.resolve();',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
         what: 'every activation of the PWA opens the microphone again',
         file: 'assets/standalone/faust-pwa.js',
-        from: 'this.fFaustNode.numberOfInputs > 0 && !this.fActive.audioInput',
-        to: 'this.fFaustNode.numberOfInputs > 0',
+        from: '        if (!this.fAudioInput) {\n            this.fAudioInput = connectToAudioInput',
+        to: '        if (true) {\n            this.fAudioInput = connectToAudioInput',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'a microphone that failed to open is never tried again',
+        file: 'assets/standalone/faust-pwa.js',
+        from: '                    this.fAudioInput = null;\n                    console.error("Error when connecting audio input:", error);',
+        to: '                    console.error("Error when connecting audio input:", error);',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'a later tap does not try a microphone that failed to open',
+        file: 'assets/standalone/faust-pwa.js',
+        from: '        return this.fActivation.then(() => this.openAudioInput()).then(() => { });',
+        to: '        return this.fActivation;',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'the input port of a ScriptProcessor opens the microphone of a DSP without inputs',
+        file: 'assets/standalone/faust-pwa.js',
+        from: 'const dspInputs = (node) => (node && typeof node.getNumInputs === "function" ? node.getNumInputs() : 0);',
+        to: 'const dspInputs = (node) => (node ? node.numberOfInputs : 0);',
         tests: 'test/cli/pwa-activation.test.mjs'
     },
     {
@@ -300,13 +356,6 @@ const MUTANTS = [
         file: 'assets/standalone/faust-pwa.js',
         from: 'if (state === \'running\' || state === \'closed\') return Promise.resolve(state);',
         to: 'if (state !== \'suspended\') return Promise.resolve(state);',
-        tests: 'test/cli/pwa-activation.test.mjs'
-    },
-    {
-        what: 'the PWA asks for the sensors again when shown, before any answer',
-        file: 'assets/standalone/faust-pwa.js',
-        from: '        if (this.fSensorPermission === undefined || this.fSensorPermission === "prompt") return Promise.resolve();\n',
-        to: '',
         tests: 'test/cli/pwa-activation.test.mjs'
     },
     {
@@ -321,6 +370,20 @@ const MUTANTS = [
         file: 'assets/standalone/create-node.js',
         from: 'error);\n                return "prompt";',
         to: 'error);\n                return "denied";',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'the keyboard leaves its held notes sounding when stopped',
+        file: 'assets/standalone/create-node.js',
+        from: '        for (const key of Object.keys(this.pressed)) this.release(key);\n',
+        to: '',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'a key releases the pitch of the octave current at its keyup',
+        file: 'assets/standalone/create-node.js',
+        from: 'this.handler([0x80 | held.channel, held.note, this.velocity]);',
+        to: 'this.handler([0x80 | held.channel, this.keyMap[key] + this.offset, this.velocity]);',
         tests: 'test/cli/pwa-activation.test.mjs'
     },
     {
@@ -350,6 +413,20 @@ const MUTANTS = [
         from: '} else if (audioContext.state !== "closed") {',
         to: '} else if (audioContext.state === "suspended") {',
         tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'the PWA service worker leaves faust-pwa.js out of its cache',
+        file: 'src/copyWebStandaloneAssets.js',
+        from: '        versionDate(),\n        \'FAUST_DSP_PWA = false\',\n        \'FAUST_DSP_PWA = true\'\n',
+        to: '        versionDate()\n',
+        tests: 'test/cli/pwa-service-worker.test.mjs'
+    },
+    {
+        what: 'a service worker that failed to cache a file installs anyway',
+        file: 'assets/standalone/service-worker.js',
+        from: '        await cache.addAll(resources);',
+        to: '        await cache.addAll(resources).catch(() => { });',
+        tests: 'test/cli/pwa-service-worker.test.mjs'
     },
     {
         what: 'an AudioWorklet node keeps a sensor value over its own later write',

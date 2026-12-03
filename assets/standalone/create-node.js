@@ -298,6 +298,9 @@ class Key2Midi {
     }
 
     stop() {
+        // Release the notes still held first: their keyup would come to no
+        // listener, and they would sound on (a page hidden mid-note)
+        for (const key of Object.keys(this.pressed)) this.release(key);
         window.removeEventListener("keydown", this.onKeyDown);
         window.removeEventListener("keyup", this.onKeyUp);
     }
@@ -313,6 +316,8 @@ class Key2Midi {
         const val = this.keyMap[key];
         if (typeof val === "number") {
             const note = val + this.offset;
+            // And its pitch: the octave may change before the key is released
+            this.pressed[key].note = note;
             this.handler([0x90 | channel, note, this.velocity]);
         } else if (val === "PREV") {
             this.offset -= 1;
@@ -328,13 +333,18 @@ class Key2Midi {
     }
 
     onKeyUp(e) {
-        const key = e.key.toLowerCase();
-        const val = this.keyMap[key];
-        if (typeof val === "number" && this.pressed[key]) {
-            const note = val + this.offset;
-            this.handler([0x80 | this.pressed[key].channel, note, this.velocity]);
-        }
+        this.release(e.key.toLowerCase());
+    }
+
+    /**
+     * The note off of a held key, at the pitch and on the channel of its
+     * note on.
+     * @param {string} key
+     */
+    release(key) {
+        const held = this.pressed[key];
         delete this.pressed[key];
+        if (held && held.note !== undefined) this.handler([0x80 | held.channel, held.note, this.velocity]);
     }
 }
 
