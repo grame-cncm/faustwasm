@@ -222,11 +222,22 @@ const showError = (error) => ($("error").textContent = error ? String(error?.mes
         try {
             localStorage.setItem(LOCAL_KEY, playLocally ? "1" : "0");
         } catch { /* storage unavailable */ }
-        if (playLocally && !local) {
-            const AudioCtx = window.AudioContext || window.webkitAudioContext;
-            local = { context: new AudioCtx({ latencyHint: "interactive" }), node: null, json: null };
+        if (playLocally) {
+            // iOS (Safari 16.4 and later): Web Audio's default "ambient"
+            // session is muted by the ring/silent switch, "playback" is not
+            try {
+                if (navigator.audioSession && navigator.audioSession.type !== "playback")
+                    navigator.audioSession.type = "playback";
+            } catch { /* not settable here */ }
+            if (!local) {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                local = { context: new AudioCtx({ latencyHint: "interactive" }), node: null, json: null };
+            }
+            // Also brings back a context iOS left "interrupted" (phone call, Siri)
             local.context.resume();
         }
+        // Before anything is awaited, like the resume above: iOS only asks
+        // for the sensors inside the user activation
         await requestPermissions();
         connect();
     };
