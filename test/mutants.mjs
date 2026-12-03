@@ -261,6 +261,97 @@ const MUTANTS = [
         tests: 'test/cli/pwa-service-worker.test.mjs'
     },
     {
+        what: 'the PWA awaits before asking for the sensors (refused on some iOS versions)',
+        file: 'assets/standalone/faust-pwa.js',
+        from: '        // First, before any await\n        const permission = requestPermissions();',
+        to: '        await import("./create-node.js");\n        const permission = requestPermissions();',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'FaustPWA.start() resumes the context before asking for the sensors',
+        file: 'assets/standalone/faust-pwa.js',
+        from: '        const resumed = this.resumeAudioContext();\n        const activated = this.activateMIDISensors();\n        await resumed;\n        await activated;',
+        to: '        await this.resumeAudioContext();\n        await this.activateMIDISensors();',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'every tap of the PWA starts an activation of its own',
+        file: 'assets/standalone/faust-pwa.js',
+        from: 'if (!this.fActivation) {',
+        to: 'if (true) {',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'a sensor request that got no answer is never made again',
+        file: 'assets/standalone/faust-pwa.js',
+        from: '        if (this.fSensorPermission === "prompt") this.fActivation = null;',
+        to: '',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'every activation of the PWA opens the microphone again',
+        file: 'assets/standalone/faust-pwa.js',
+        from: 'this.fFaustNode.numberOfInputs > 0 && !this.fActive.audioInput',
+        to: 'this.fFaustNode.numberOfInputs > 0',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'the PWA leaves a context iOS interrupted silent',
+        file: 'assets/standalone/faust-pwa.js',
+        from: 'if (state === \'running\' || state === \'closed\') return Promise.resolve(state);',
+        to: 'if (state !== \'suspended\') return Promise.resolve(state);',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'the PWA asks for the sensors again when shown, before any answer',
+        file: 'assets/standalone/faust-pwa.js',
+        from: '        if (this.fSensorPermission === undefined || this.fSensorPermission === "prompt") return Promise.resolve();\n',
+        to: '',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'Chrome\'s "denied" without a user activation counts as a refusal',
+        file: 'assets/standalone/create-node.js',
+        from: '} else if (!active) {',
+        to: '} else if (false) {',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'a sensor request iOS rejects for want of an activation counts as a refusal',
+        file: 'assets/standalone/create-node.js',
+        from: 'error);\n                return "prompt";',
+        to: 'error);\n                return "denied";',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'the PWA page starts from pointerdown, which grants no activation for a finger',
+        file: 'assets/standalone/index-pwa.js',
+        from: '    window.addEventListener(\'touchend\', handleUserInteraction, { passive: true });',
+        to: '    window.addEventListener(\'pointerdown\', handleUserInteraction, { passive: true });\n    window.addEventListener(\'touchend\', handleUserInteraction, { passive: true });',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'the PWA page tests window.visibilityState, which does not exist',
+        file: 'assets/standalone/index-pwa.js',
+        from: 'if (document.visibilityState === \'hidden\')',
+        to: 'if (window.visibilityState === \'hidden\')',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'the standalone button awaits before asking for the sensors',
+        file: 'assets/standalone/index.js',
+        from: '    const permission = requestPermissions ? requestPermissions() : Promise.resolve();',
+        to: '    await Promise.resolve();\n    const permission = requestPermissions ? requestPermissions() : Promise.resolve();',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'the standalone button leaves a context iOS interrupted silent',
+        file: 'assets/standalone/index.js',
+        from: '} else if (audioContext.state !== "closed") {',
+        to: '} else if (audioContext.state === "suspended") {',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
         what: 'an AudioWorklet node keeps a sensor value over its own later write',
         file: 'src/FaustAudioWorkletNode.ts',
         from: 'delete this.fAudioThreadValues[resolved];',
