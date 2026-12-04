@@ -853,6 +853,12 @@ process.on('SIGINT', () => {
     process.exit(130);
 });
 
+/**
+ * How long one test file may run under a mutant. The slowest file named
+ * above takes under 5 s unbroken: one still running after this never ends.
+ */
+const TEST_TIMEOUT_MS = 60_000;
+
 /** Rebuild the ESM bundle the tests import. */
 const rebuild = () =>
     spawnSync('npm', ['run', 'build-esm'], { cwd: ROOT, stdio: 'ignore' });
@@ -878,15 +884,26 @@ const run = (mutant) => {
         rebuild();
         // --test-force-exit: a mutant that leaves a handle open (a timer
         // never cleared) fails its assertions, but would otherwise keep the
-        // test process, and this run, alive forever.
+        // test process, and this run, alive forever. A mutant that loops in
+        // synchronous code never gives the event loop back, so neither that
+        // flag nor SIGTERM, whose handler waits for the loop too, can end it:
+        // the time limit kills it, and a test that never ends is not green.
         const result = spawnSync(
             'node',
             ['--test', '--test-force-exit', mutant.tests],
             {
                 cwd: ROOT,
-                encoding: 'utf8'
+                encoding: 'utf8',
+                timeout: TEST_TIMEOUT_MS,
+                killSignal: 'SIGKILL'
             }
         );
+        if (/** @type {any} */ (result.error)?.code === 'ETIMEDOUT') {
+            return {
+                caught: true,
+                detail: `the tests never finished (killed after ${TEST_TIMEOUT_MS / 1000} s)`
+            };
+        }
         const failures = (result.stdout.match(/^not ok /gm) || []).length;
         return result.status === 0
             ? { caught: false, detail: 'the tests stayed green' }
