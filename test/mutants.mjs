@@ -277,14 +277,28 @@ const MUTANTS = [
     {
         what: 'every tap of the PWA starts an activation of its own',
         file: 'assets/standalone/faust-pwa.js',
-        from: 'if (!this.fActivation) {',
-        to: 'if (true) {',
+        from: '        const current = this.fActivation;',
+        to: '        const current = null;',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'the click of a tap opens the microphone once the activation ends, even hidden',
+        file: 'assets/standalone/faust-pwa.js',
+        from: '        if (current && !current.done) return current.promise;',
+        to: '        if (current && !current.done) return current.promise.then(() => this.openAudioInput());',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'shown again, the PWA tries again a microphone that failed, without a gesture',
+        file: 'assets/standalone/faust-pwa.js',
+        from: '        if (gesture) await this.openAudioInput();',
+        to: '        await this.openAudioInput();',
         tests: 'test/cli/pwa-activation.test.mjs'
     },
     {
         what: 'a sensor request that got no answer is never made again (activation kept)',
         file: 'assets/standalone/faust-pwa.js',
-        from: '        if (this.fSensorPermission === "prompt") this.fActivation = null;',
+        from: '                if (answer === "prompt" && this.fActivation === activation) this.fActivation = null;',
         to: '',
         tests: 'test/cli/pwa-activation.test.mjs'
     },
@@ -305,7 +319,7 @@ const MUTANTS = [
     {
         what: 'a permission answered while the page is hidden starts the listeners',
         file: 'assets/standalone/faust-pwa.js',
-        from: '        if (generation !== this.fGeneration) return;\n',
+        from: '        if (generation !== this.fGeneration) return answer;\n',
         to: '',
         tests: 'test/cli/pwa-activation.test.mjs'
     },
@@ -340,8 +354,29 @@ const MUTANTS = [
     {
         what: 'a later tap does not try a microphone that failed to open',
         file: 'assets/standalone/faust-pwa.js',
-        from: '        return this.fActivation.then(() => this.openAudioInput()).then(() => { });',
-        to: '        return this.fActivation;',
+        from: '        if (current) return gesture ? this.openAudioInput().then(() => { }) : Promise.resolve();',
+        to: '        if (current) return Promise.resolve();',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'the MIDI inputs leave their held notes sounding when disconnected',
+        file: 'assets/standalone/faust-pwa.js',
+        from: '        for (const note of this.fMIDINotes) this.fFaustNode.midiMessage([0x80 | (note >> 7), note & 0x7f, 0]);\n',
+        to: '',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'a MIDI note on at velocity 0 is taken for a held note',
+        file: 'assets/standalone/faust-pwa.js',
+        from: '        if (status === 0x90 && data[2] > 0) this.fMIDINotes.add(note);',
+        to: '        if (status === 0x90) this.fMIDINotes.add(note);',
+        tests: 'test/cli/pwa-activation.test.mjs'
+    },
+    {
+        what: 'MIDI access granted after the page was hidden connects the inputs',
+        file: 'assets/standalone/faust-pwa.js',
+        from: '                    if (!this.fMIDIListening) return;\n',
+        to: '',
         tests: 'test/cli/pwa-activation.test.mjs'
     },
     {

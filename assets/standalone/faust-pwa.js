@@ -102,9 +102,11 @@ export class FaustPWA {
         this.fActive.audioConnected = false;
 
         /**
-         * The activation in progress or done, shared by the several events of
-         * one tap (touchend then click) and by every later tap.
-         * @private @type {Promise<void> | null}
+         * The activation in progress or done: `done` once it has ended. The
+         * calls made while it runs (the click of the tap whose touchend
+         * started it) share its promise; a gesture after it has ended only
+         * opens a microphone that failed to open.
+         * @private @type {{ promise: Promise<void>, done: boolean } | null}
          */
         this.fActivation = null;
 
@@ -140,6 +142,17 @@ export class FaustPWA {
         // Keyboard to MIDI handing
         this.fKeyboard2MIDI = null;
 
+        /**
+         * The MIDI inputs connected, whether they should be, and the notes
+         * they hold, as channel << 7 | pitch: released before they are
+         * disconnected, since their note off would come to no listener.
+         * @private
+         */
+        this.fMIDIInputs = [];
+        this.fMIDIListening = false;
+        /** @private @type {Set<number>} */
+        this.fMIDINotes = new Set();
+
         /** @type {import("./faust-ui/index").FaustUI | null} */
         this.fFaustUI = null;
 
@@ -161,13 +174,17 @@ export class FaustPWA {
 
     // Function to start MIDI
     startMIDI() {
+        this.fMIDIListening = true;
         // Check if the browser supports the Web MIDI API
         if (navigator.requestMIDIAccess) {
             navigator.requestMIDIAccess().then(
                 midiAccess => {
+                    // Stopped while access was being granted
+                    if (!this.fMIDIListening) return;
                     console.log("MIDI Access obtained.");
-                    for (let input of midiAccess.inputs.values()) {
-                        input.onmidimessage = (event) => this.fFaustNode.midiMessage(event.data);
+                    this.fMIDIInputs = [...midiAccess.inputs.values()];
+                    for (const input of this.fMIDIInputs) {
+                        input.onmidimessage = (event) => this.receiveMIDI(event.data);
                         console.log(`Connected to input: ${input.name}`);
                     }
                 },
@@ -178,23 +195,33 @@ export class FaustPWA {
         }
     }
 
+    /**
+     * Pass a message from a MIDI input to the DSP, keeping track of the
+     * notes it holds.
+     * @private
+     * @param {Uint8Array | number[]} data
+     */
+    receiveMIDI(data) {
+        const status = data[0] & 0xf0;
+        const note = ((data[0] & 0x0f) << 7) | data[1];
+        if (status === 0x90 && data[2] > 0) this.fMIDINotes.add(note);
+        // A note on at velocity 0 is a note off
+        else if (status === 0x80 || status === 0x90) this.fMIDINotes.delete(note);
+        this.fFaustNode.midiMessage(data);
+    }
+
     // Function to stop MIDI
     stopMIDI() {
-        // Check if the browser supports the Web MIDI API
-        if (navigator.requestMIDIAccess) {
-            navigator.requestMIDIAccess().then(
-                midiAccess => {
-                    console.log("MIDI Access obtained.");
-                    for (let input of midiAccess.inputs.values()) {
-                        input.onmidimessage = null;
-                        console.log(`Disconnected from input: ${input.name}`);
-                    }
-                },
-                () => console.error("Failed to access MIDI devices.")
-            );
-        } else {
-            console.log("Web MIDI API is not supported in this browser.");
+        this.fMIDIListening = false;
+        // Release first the notes the inputs hold: once disconnected, their
+        // note off would come to no listener, and they would sound on
+        for (const note of this.fMIDINotes) this.fFaustNode.midiMessage([0x80 | (note >> 7), note & 0x7f, 0]);
+        this.fMIDINotes.clear();
+        for (const input of this.fMIDIInputs) {
+            input.onmidimessage = null;
+            console.log(`Disconnected from input: ${input.name}`);
         }
+        this.fMIDIInputs = [];
     }
 
     // Function to start Keyboard to MIDI
@@ -370,17 +397,7 @@ export class FaustPWA {
      * @returns {Promise<void>}
      */
     activateMIDISensors() {
-        if (!this.fActivation) {
-            this.fActivation = this.activateMIDISensorsAux(this.fGeneration).catch((error) => {
-                this.fActivation = null;
-                console.error("Error when activating MIDI and sensors:", error);
-                this.dispatch('error', { error });
-            });
-            return this.fActivation;
-        }
-        // Running or done: only a microphone that failed to open may need
-        // another try
-        return this.fActivation.then(() => this.openAudioInput()).then(() => { });
+        return this.activate(true);
     }
 
     /**
@@ -393,7 +410,44 @@ export class FaustPWA {
      */
     reactivateMIDISensors() {
         if (!this.fPermission) return Promise.resolve();
-        return this.activateMIDISensors();
+        return this.activate(false);
+    }
+
+    /**
+     * Start an activation, or join the one running.
+     *
+     * Every call made while an activation runs shares its promise: the click
+     * that follows the touchend of one tap must not do anything more, least
+     * of all once the page has been hidden in the meantime. A microphone is
+     * opened by an activation from a gesture, and tried again only by a
+     * gesture after that activation has ended (after the failure), in the
+     * current generation, never by the page being shown again.
+     *
+     * @private
+     * @param {boolean} gesture - whether a user activation called
+     * @returns {Promise<void>}
+     */
+    activate(gesture) {
+        const current = this.fActivation;
+        if (current && !current.done) return current.promise;
+        if (current) return gesture ? this.openAudioInput().then(() => { }) : Promise.resolve();
+        /** @type {{ promise: Promise<void>, done: boolean }} */
+        const activation = { promise: Promise.resolve(), done: false };
+        this.fActivation = activation;
+        activation.promise = this.activateMIDISensorsAux(this.fGeneration, gesture).then(
+            (answer) => {
+                activation.done = true;
+                // No answer to the permission request: the next gesture asks again
+                if (answer === "prompt" && this.fActivation === activation) this.fActivation = null;
+            },
+            (error) => {
+                activation.done = true;
+                if (this.fActivation === activation) this.fActivation = null;
+                console.error("Error when activating MIDI and sensors:", error);
+                this.dispatch('error', { error });
+            }
+        );
+        return activation.promise;
     }
 
     /**
@@ -442,8 +496,10 @@ export class FaustPWA {
     /**
      * @private
      * @param {number} generation - this.fGeneration when the activation began
+     * @param {boolean} gesture - whether a user activation started it
+     * @returns {Promise<string>} the answer to the sensor permission
      */
-    async activateMIDISensorsAux(generation) {
+    async activateMIDISensorsAux(generation, gesture) {
         // First, before any await
         const permission = this.askSensorPermission();
 
@@ -454,11 +510,11 @@ export class FaustPWA {
             this.fActive.audioConnected = true;
         }
 
-        await permission;
+        const answer = await permission;
 
         // Hidden while the answer was awaited: it is kept, and the listeners
         // wait for the page to be shown again (reactivateMIDISensors)
-        if (generation !== this.fGeneration) return;
+        if (generation !== this.fGeneration) return answer;
 
         // Activate sensor listeners
         if (!this.fActive.sensors) {
@@ -473,10 +529,11 @@ export class FaustPWA {
             this.fActive.midi = true;
         }
 
-        await this.openAudioInput();
+        // From a gesture only: shown again, a microphone that failed waits
+        // for one (a connected one stays connected)
+        if (gesture) await this.openAudioInput();
 
-        // No answer to the permission request: let the next gesture ask again
-        if (this.fSensorPermission === "prompt") this.fActivation = null;
+        return answer;
     }
 
     // Function to deactivate MIDI and Sensors on user interaction

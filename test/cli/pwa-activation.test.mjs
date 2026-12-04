@@ -459,6 +459,7 @@ beforeEach(() => {
     });
     Object.assign(microphone, { calls: 0, failures: 0, hold: false });
     fakeNavigator.audioSession = undefined;
+    fakeNavigator.requestMIDIAccess = undefined;
     fakeDocument.visibilityState = 'visible';
     setPlatform('ios');
 });
@@ -726,6 +727,43 @@ test('a ScriptProcessor with no input channel opens no microphone', async () => 
     assert.equal(microphone.calls, 0);
 });
 
+test('the click of a tap hidden before the answer opens no microphone in the background', async () => {
+    sensors.hold = true;
+    const pwa = makePWA({ inputs: 1 });
+    // touchend, then click, dispatched for the same tap
+    gesture(() => pwa.activateMIDISensors());
+    gesture(() => pwa.activateMIDISensors());
+    pwa.deactivateMIDISensors();
+    sensors.release();
+    await settle();
+    assert.equal(microphone.calls, 0, 'not while hidden');
+    // Shown again: not without a gesture either
+    await pwa.reactivateMIDISensors();
+    await settle();
+    assert.equal(microphone.calls, 0, 'not without a gesture');
+    gesture(() => pwa.activateMIDISensors());
+    await settle();
+    assert.equal(microphone.calls, 1);
+});
+
+test('a microphone refused is tried again on a gesture after the refusal, not before', async () => {
+    microphone.failures = 1;
+    const pwa = makePWA({ inputs: 1 });
+    // touchend, then click: one attempt for the tap
+    gesture(() => pwa.activateMIDISensors());
+    gesture(() => pwa.activateMIDISensors());
+    await settle();
+    assert.equal(microphone.calls, 1);
+    // Hidden and shown: no gesture, no attempt
+    pwa.deactivateMIDISensors();
+    await pwa.reactivateMIDISensors();
+    await settle();
+    assert.equal(microphone.calls, 1);
+    gesture(() => pwa.activateMIDISensors());
+    await settle();
+    assert.equal(microphone.calls, 2);
+});
+
 test('a permission answered while the page is hidden waits for it to be shown', async () => {
     sensors.hold = true;
     const pwa = makePWA();
@@ -798,6 +836,53 @@ test('a note still held when the page is hidden is released', async () => {
         [0x90, 60, 100],
         [0x80, 60, 100]
     ]);
+});
+
+test('a note from a MIDI input still held when the page is hidden is released', async () => {
+    /** @type {{ name: string, onmidimessage: ((event: { data: Uint8Array }) => void) | null }} */
+    const input = { name: 'keyboard', onmidimessage: null };
+    fakeNavigator.requestMIDIAccess = async () => ({
+        inputs: new Map([['1', input]])
+    });
+    const pwa = makePWA({ voices: 16 });
+    gesture(() => pwa.activateMIDISensors());
+    await settle();
+    const play = (...data) => {
+        assert.ok(input.onmidimessage, 'connected');
+        input.onmidimessage({ data: new Uint8Array(data) });
+    };
+    play(0x91, 64, 90);
+    play(0x91, 67, 90);
+    play(0x91, 67, 0); // a note on at velocity 0 is a note off
+    play(0x81, 64, 0); // and released...
+    play(0x91, 64, 80); // ... and played again
+    pwa.deactivateMIDISensors();
+    await settle();
+    assert.equal(input.onmidimessage, null, 'disconnected');
+    assert.deepEqual(pwa.faustNode.midi, [
+        [0x91, 64, 90],
+        [0x91, 67, 90],
+        [0x91, 67, 0],
+        [0x81, 64, 0],
+        [0x91, 64, 80],
+        [0x81, 64, 0]
+    ]);
+});
+
+test('MIDI access granted after the page was hidden connects no input', async () => {
+    const input = { name: 'keyboard', onmidimessage: null };
+    let grant = () => {};
+    fakeNavigator.requestMIDIAccess = () =>
+        new Promise((resolve) => {
+            grant = () => resolve({ inputs: new Map([['1', input]]) });
+        });
+    const pwa = makePWA({ voices: 16 });
+    gesture(() => pwa.activateMIDISensors());
+    await settle();
+    pwa.deactivateMIDISensors();
+    grant();
+    await settle();
+    assert.equal(input.onmidimessage, null);
 });
 
 test('resumeAudioContext resumes from "suspended" and from "interrupted", at once', () => {
