@@ -310,5 +310,10 @@ export declare const FFTUtils: {
 
 export interface AudioData {
     sampleRate: number;
-    audioBuffer: Float32Array[];
+    /**
+     * One array per channel. A `-double` program gets `Float64Array` samples
+     * unrounded: the loader copies them sample by sample into memory of the
+     * program's width.
+     */
+    audioBuffer: (Float32Array | Float64Array)[];
 }

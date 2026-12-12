@@ -412,10 +412,13 @@ export class FaustOfflineProcessor<Poly extends boolean = false> {
                 }
                 // compute copies with `set`, which converts between the two
                 // widths: buffers of the DSP's own precision lose nothing
+                // the last block renders its frames only: the render ends on
+                // its last frame, and so do the state and the bargraphs
                 this.fDSPCode.compute(
                     blockIn as Float32Array[],
                     blockOut as Float32Array[],
-                    due.length ? due : undefined
+                    due.length ? due : undefined,
+                    frames
                 );
                 for (let i = 0; i < numOutputs; i++) {
                     outputs[i].set(blockOut[i].subarray(0, frames), l);

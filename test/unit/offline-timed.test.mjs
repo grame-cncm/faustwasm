@@ -18,6 +18,7 @@ import {
     instantiateFaustModuleFromFile,
     LibFaust,
     FaustCompiler,
+    FaustBaseWebAudioDsp,
     FaustMonoDspGenerator,
     FaustPolyDspGenerator
 } from '../../dist/esm/index.js';
@@ -194,6 +195,66 @@ test('the last block can be short, and onBlock says so', async () => {
     assert.equal(out[0].length, BLOCK + 5);
 });
 
+test('a short last block ends the render on its last frame', async () => {
+    // The bargraph counts the frames the DSP computed: 69, not the 128 of
+    // two whole blocks
+    const p = await mono(COUNTER);
+    p.render([], BLOCK + 5, {});
+    assert.equal(p.getParamValue('/t/count'), BLOCK + 5);
+});
+
+test('renders of any length continue each other', async () => {
+    const p = await mono(OSC, '-double');
+    const first = p.render([], 100, {})[0];
+    const second = p.render([], 100, {})[0];
+    const whole = (await mono(OSC, '-double')).render([], 200, {})[0];
+    assert.deepEqual([...first, ...second], Array.from(whole));
+});
+
+test('a polyphonic render of any length continues itself too', async () => {
+    const generator = new FaustPolyDspGenerator();
+    await generator.compile(compiler, 'inst', INSTRUMENT, '-double');
+    const make = () => generator.createOfflineProcessor(SAMPLE_RATE, BLOCK, 2);
+    const note = (/** @type {any} */ p) => [
+        { frame: 3, apply: () => p.keyOn(0, 69, 100) }
+    ];
+    const p = await make();
+    const first = p.render([], 100, { events: note(p) })[0];
+    const second = p.render([], 100, {})[0];
+    const q = await make();
+    const whole = q.render([], 200, { events: note(q) })[0];
+    assert.deepEqual([...first, ...second], Array.from(whole));
+});
+
+test('a block larger than the memory the module came with renders', async () => {
+    const factory = await compiler.createMonoDSPFactory(
+        't',
+        'process = _, _;',
+        '-double'
+    );
+    const big = 16384;
+    const p = await new FaustMonoDspGenerator().createOfflineProcessor(
+        SAMPLE_RATE,
+        big,
+        factory
+    );
+    const x = new Float64Array(big * 2).fill(0.5);
+    const out = p.render([x, x], big * 2, {});
+    assert.equal(out[1][big + 1], 0.5);
+});
+
+test('compute refuses a count that is not a whole number within the buffer', async () => {
+    const p = await mono(LEVEL);
+    const dsp = /** @type {any} */ (p).fDSPCode;
+    for (const count of [-1, BLOCK + 1, 1.5, NaN]) {
+        assert.throws(
+            () => dsp.compute([], [new Float32Array(BLOCK)], undefined, count),
+            RangeError,
+            String(count)
+        );
+    }
+});
+
 test('Float64Array inputs reach a -double DSP whole, and a short input is followed by silence', async () => {
     const p = await mono(GAIN, '-double');
     const input = Float64Array.from(
@@ -267,5 +328,34 @@ test("a stolen voice's second half reads the second half of the block's inputs",
     for (let i = 0; i < half; i++) assert.equal(third[i], 0, `frame ${i}`);
     for (let i = 0; i < half; i++) {
         assert.equal(third[half + i], ((half + i) * (i + 1)) / half);
+    }
+});
+
+test('a steal says nothing unless gDebug is set, as poly-dsp.h without POLY_DSP_DEBUG', async () => {
+    const generator = new FaustPolyDspGenerator();
+    await generator.compile(compiler, 'inst', INSTRUMENT, '-double');
+    const p = await generator.createOfflineProcessor(SAMPLE_RATE, BLOCK, 1);
+    const said = [];
+    const log = console.log;
+    console.log = (...a) => said.push(a.join(' '));
+    try {
+        p.keyOn(0, 60, 100);
+        p.keyOn(0, 64, 100);
+        p.keyOff(0, 70, 0);
+        assert.deepEqual(said, []);
+        FaustBaseWebAudioDsp.gDebug = true;
+        p.keyOn(0, 67, 100);
+        p.keyOff(0, 71, 0);
+        assert.ok(
+            said.some((l) => /Steal/.test(l)),
+            said.join('\n')
+        );
+        assert.ok(
+            said.some((l) => /not found/.test(l)),
+            said.join('\n')
+        );
+    } finally {
+        FaustBaseWebAudioDsp.gDebug = false;
+        console.log = log;
     }
 });

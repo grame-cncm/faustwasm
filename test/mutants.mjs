@@ -37,6 +37,41 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /** @type {Mutant[]} */
 const MUTANTS = [
     {
+        what: 'the offline render computes its last block whole',
+        file: 'src/FaustOfflineProcessor.ts',
+        from: 'due.length ? due : undefined,\n                    frames',
+        to: 'due.length ? due : undefined',
+        tests: 'test/unit/offline-timed.test.mjs'
+    },
+    {
+        what: 'the polyphonic compute ignores its count',
+        file: 'src/FaustWebAudioDsp.ts',
+        from: 'this.renderStolenVoices(frames);\n\n        // Compute -- in slices around the events, if there are any\n        this.renderBlock(events, this.fRenderSlice, frames);',
+        to: 'this.renderStolenVoices(frames);\n\n        // Compute -- in slices around the events, if there are any\n        this.renderBlock(events, this.fRenderSlice);',
+        tests: 'test/unit/offline-timed.test.mjs'
+    },
+    {
+        what: 'the memory is not grown for the buffers',
+        file: 'src/FaustWebAudioDsp.ts',
+        from: 'if (end > have) memory.grow(',
+        to: 'if (false) memory.grow(',
+        tests: 'test/unit/offline-timed.test.mjs'
+    },
+    {
+        what: 'a count past the buffer is accepted',
+        file: 'src/FaustWebAudioDsp.ts',
+        from: 'count < 0 || count > this.fBufferSize',
+        to: 'count < 0',
+        tests: 'test/unit/offline-timed.test.mjs'
+    },
+    {
+        what: 'the diagnostics print without gDebug',
+        file: 'src/FaustWebAudioDsp.ts',
+        from: 'if (FaustBaseWebAudioDsp.gDebug) console.log(...args);',
+        to: 'console.log(...args);',
+        tests: 'test/unit/offline-timed.test.mjs'
+    },
+    {
         what: "a stolen voice's second half reads the inputs from the start of the block",
         file: 'src/FaustWebAudioDsp.ts',
         from: 'toSecondHalf?.();',
