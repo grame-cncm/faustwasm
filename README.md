@@ -698,6 +698,28 @@ Created audio nodes have a `start` and `stop` methods. When started (which is do
 
 An offline processor to render a DSP in a non real-time context and get the computed frames is available. It is described in `FaustOfflineProcessor.ts`. It will automatically use the `start` and `stop` methods internally to activate actual rendering in its `plot` method. 
 
+Given an options object as third argument, `render` makes a timed render:
+
+- `events` land on their exact frame, counted from the start of the call: the block that holds one is computed in slices around it, as `compute` does with `FaustTimedEvent`. An event is a parameter write `{ frame, path, value }`, or a closure `{ frame, apply }` for anything else (a `keyOn` of a polyphonic processor, a MIDI message). They may come in any order; events on one frame keep theirs. An event before frame 0 is applied at 0, one at or past the end after the last block: none is dropped.
+- `onBlock({ start, frames, outputs })` is called after each block of the buffer size given to `createOfflineProcessor`, with views of the block in the returned arrays. Bargraphs read there with `getParamValue` hold their value at the end of the block.
+- The frames come back in the precision of the DSP: `Float64Array`s for a DSP compiled with `-double` (`isDouble` says which), and the inputs may be `Float64Array`s too.
+
+```JavaScript
+await generator.compile(compiler, "probe", code, "-double");
+const processor = await generator.createOfflineProcessor(48000, 64);
+const levels = [];
+const out = processor.render([], 48000, {
+    events: [
+        { frame: 12000, path: "/probe/cutoff", value: 400 },
+        { frame: 24000, apply: () => processor.setParamValue("/probe/gate", 0) }
+    ],
+    onBlock: ({ start }) => levels.push([start, processor.getParamValue("/probe/level")])
+});
+// out[0] is a Float64Array of 48000 frames
+```
+
+Without options, `render` is unchanged: `Float32Array` frames, and an optional callback that receives the number of frames rendered so far. The DSP keeps its state between renders; each block computes a whole buffer, so renders whose length is a multiple of the buffer size continue each other exactly.
+
 #### High-level API <a name="high"></a>
 
 The high-level API provides convenient functions to compile a Faust DSP program and create its corresponding audio node, either monophonic or polyphonic.

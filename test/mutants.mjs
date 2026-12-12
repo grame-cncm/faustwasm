@@ -37,6 +37,27 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /** @type {Mutant[]} */
 const MUTANTS = [
     {
+        what: 'a timed offline event lands at its frame in the block, not in the render',
+        file: 'src/FaustOfflineProcessor.ts',
+        from: 'frame: event.frame - l,',
+        to: 'frame: event.frame,',
+        tests: 'test/unit/offline-timed.test.mjs'
+    },
+    {
+        what: 'a timed offline render of a -double DSP comes back in float',
+        file: 'src/FaustOfflineProcessor.ts',
+        from: 'const Sample = this.isDouble ? Float64Array : Float32Array;',
+        to: 'const Sample = Float32Array;',
+        tests: 'test/unit/offline-timed.test.mjs'
+    },
+    {
+        what: 'a short input repeats the end of the previous block in a timed render',
+        file: 'src/FaustOfflineProcessor.ts',
+        from: 'block.fill(0, end - l);',
+        to: '',
+        tests: 'test/unit/offline-timed.test.mjs'
+    },
+    {
         what: 'midiMessage receives every channel whatever setMidiChannel says',
         file: 'src/FaustWebAudioDsp.ts',
         from: 'this.fMidiChannel === 0 ||\n            status >= 0xf0',

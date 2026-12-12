@@ -1,6 +1,7 @@
 import {
     ComputeHandler,
     FaustBaseWebAudioDsp,
+    FaustTimedEvent,
     FaustMonoWebAudioDsp,
     FaustPolyWebAudioDsp,
     IFaustBaseWebAudioDsp,
@@ -15,6 +16,43 @@ import {
 import { AudioParamDescriptor, FaustUIItem } from './types';
 
 /**
+ * A change due at a frame of an offline render, counted from the start of
+ * the `render` call.
+ *
+ * Either a closure, as in `FaustTimedEvent` (a `keyOn`, a MIDI message, any
+ * write the caller knows how to perform), or a parameter write by path.
+ */
+export type FaustOfflineEvent =
+    FaustTimedEvent | { frame: number; path: string; value: number };
+
+/** One block of an offline render, handed to `onBlock` once it is computed. */
+export interface FaustOfflineBlock {
+    /** The block's first frame, counted from the start of the `render` call */
+    start: number;
+    /** Its number of frames: the buffer size, or less for the last block */
+    frames: number;
+    /** Views of the block in the arrays `render` returns, one per output */
+    outputs: Float32Array[] | Float64Array[];
+}
+
+/** The options of a timed offline render. */
+export interface FaustOfflineRenderOptions {
+    /**
+     * Changes applied on their exact frame: the block that holds one is
+     * rendered in slices around it, as `compute` does with `FaustTimedEvent`.
+     * Any order; events on one frame keep their order. A frame before 0 is
+     * applied at 0, one at or past the end after the last block, so that no
+     * event is dropped.
+     */
+    events?: FaustOfflineEvent[];
+    /**
+     * Called after each block: bargraphs read there with `getParamValue`
+     * hold their value at the end of that block.
+     */
+    onBlock?: (block: FaustOfflineBlock) => void;
+}
+
+/**
  *  For offline rendering.
  */
 export interface IFaustOfflineProcessor extends IFaustBaseWebAudioDsp {
@@ -23,6 +61,11 @@ export interface IFaustOfflineProcessor extends IFaustBaseWebAudioDsp {
         length?: number,
         onUpdate?: (sample: number) => void
     ): Float32Array[];
+    render(
+        inputs: (Float32Array | Float64Array)[] | undefined,
+        length: number | undefined,
+        options: FaustOfflineRenderOptions
+    ): Float32Array[] | Float64Array[];
 }
 
 export interface IFaustMonoOfflineProcessor
@@ -264,14 +307,160 @@ export class FaustOfflineProcessor<Poly extends boolean = false> {
     /**
      * Render frames in an array.
      *
-     * @param inputs - input signal
+     * With a callback (or nothing) as third argument, the frames come back as
+     * `Float32Array`s, whatever the precision of the DSP.
+     *
+     * With an options object, the render is timed: the `events` land on their
+     * exact frame, `onBlock` is called after each block, and the frames come
+     * back in the precision of the DSP, `Float64Array`s for a DSP compiled
+     * with `-double`. The inputs may then be `Float64Array`s too.
+     *
+     * The DSP keeps its state from one render to the next. Each block
+     * computes a whole buffer, so a `length` that is a multiple of the buffer
+     * size makes successive renders continue each other exactly.
+     *
+     * @param inputs - input signal, one array per input; a missing or short one is followed by silence
      * @param length - the number of frames to render (default: bufferSize)
-     * @param onUpdate - a callback after each buffer calculated, with an argument "current sample"
-     * @return an array of Float32Array with the rendered frames
+     * @param onUpdate - a callback after each buffer calculated, with an argument "current sample", or the options of a timed render
+     * @return an array with the rendered frames, one per output
      */
     render(
-        inputs: Float32Array[] = [],
+        inputs?: Float32Array[],
+        length?: number,
+        onUpdate?: (sample: number) => void
+    ): Float32Array[];
+    render(
+        inputs: (Float32Array | Float64Array)[] | undefined,
+        length: number | undefined,
+        options: FaustOfflineRenderOptions
+    ): Float32Array[] | Float64Array[];
+    render(
+        inputs: (Float32Array | Float64Array)[] = [],
         length = this.fBufferSize,
+        onUpdate?: ((sample: number) => void) | FaustOfflineRenderOptions
+    ): Float32Array[] | Float64Array[] {
+        if (onUpdate !== null && typeof onUpdate === 'object') {
+            return this.renderTimed(inputs ?? [], length, onUpdate);
+        }
+        return this.renderFloat(
+            (inputs ?? []) as Float32Array[],
+            length,
+            onUpdate
+        );
+    }
+
+    /** Whether the DSP computes in double: its frames are then `Float64Array`s. */
+    get isDouble(): boolean {
+        const options = this.fDSPCode.getMeta()?.compile_options ?? '';
+        return /(^|\s)-double(\s|$)/.test(options);
+    }
+
+    /**
+     * The timed render: blocks of the buffer size, each cut at its events,
+     * in the precision of the DSP.
+     */
+    protected renderTimed(
+        inputs: (Float32Array | Float64Array)[],
+        length: number,
+        options: FaustOfflineRenderOptions
+    ): Float32Array[] | Float64Array[] {
+        if (!Number.isInteger(length) || length < 0)
+            throw new RangeError(
+                `render: length must be a whole number of frames, not ${length}`
+            );
+        const Sample = this.isDouble ? Float64Array : Float32Array;
+        const numInputs = this.fDSPCode.getNumInputs();
+        const numOutputs = this.fDSPCode.getNumOutputs();
+        const size = this.fBufferSize;
+        const outputs = Array.from(
+            { length: numOutputs },
+            () => new Sample(length)
+        );
+        const blockIn = Array.from(
+            { length: numInputs },
+            () => new Sample(size)
+        );
+        const blockOut = Array.from(
+            { length: numOutputs },
+            () => new Sample(size)
+        );
+        const events = this.timedEvents(options.events ?? [], length);
+        let next = 0;
+        // The node has to be started before rendering
+        this.fDSPCode.start();
+        try {
+            for (let l = 0; l < length; l += size) {
+                const frames = Math.min(length - l, size);
+                for (let i = 0; i < numInputs; i++) {
+                    const block = blockIn[i];
+                    const input = inputs[i];
+                    const end = input ? Math.min(input.length, l + size) : l;
+                    if (end > l) {
+                        block.set(input.subarray(l, end));
+                        block.fill(0, end - l);
+                    } else {
+                        block.fill(0);
+                    }
+                }
+                const due: FaustTimedEvent[] = [];
+                while (
+                    next < events.length &&
+                    events[next].frame < l + frames
+                ) {
+                    const event = events[next++];
+                    due.push({ frame: event.frame - l, apply: event.apply });
+                }
+                // compute copies with `set`, which converts between the two
+                // widths: buffers of the DSP's own precision lose nothing
+                this.fDSPCode.compute(
+                    blockIn as Float32Array[],
+                    blockOut as Float32Array[],
+                    due.length ? due : undefined
+                );
+                for (let i = 0; i < numOutputs; i++) {
+                    outputs[i].set(blockOut[i].subarray(0, frames), l);
+                }
+                options.onBlock?.({
+                    start: l,
+                    frames,
+                    outputs: outputs.map((o) => o.subarray(l, l + frames)) as
+                        Float32Array[] | Float64Array[]
+                });
+            }
+        } finally {
+            // Applied, not dropped: the events at or past the end
+            while (next < events.length) events[next++].apply();
+            // The node can be stopped after rendering
+            this.fDSPCode.stop();
+        }
+        return outputs as Float32Array[] | Float64Array[];
+    }
+
+    /** The events as closures on whole frames within `[0, length]`, in time order. */
+    protected timedEvents(events: FaustOfflineEvent[], length: number) {
+        return events
+            .map((event, order) => {
+                if (!Number.isFinite(event.frame))
+                    throw new RangeError(
+                        `render: an event frame must be a finite number, not ${event.frame}`
+                    );
+                const frame = Math.min(
+                    Math.max(Math.round(event.frame), 0),
+                    length
+                );
+                const apply =
+                    'apply' in event
+                        ? event.apply
+                        : () => this.setParamValue(event.path, event.value);
+                return { frame, order, apply };
+            })
+            .sort((a, b) => a.frame - b.frame || a.order - b.order);
+    }
+
+    /** The render of Float32Array frames, unchanged from earlier versions. */
+    protected renderFloat(
+        inputs: Float32Array[],
+        length: number,
         onUpdate?: (sample: number) => void
     ): Float32Array[] {
         let l = 0;
