@@ -231,3 +231,41 @@ test('a note started by an event sounds from its frame, not from its block', asy
     assert.ok(out.subarray(at + 1).some((x) => x !== 0));
     assert.equal(p.getNumActiveVoices(), 1);
 });
+
+test("a stolen voice's second half reads the second half of the block's inputs", async () => {
+    // One voice that passes its input through while its gate is up. A second
+    // note steals it: the crossfade block renders the old note (gate down,
+    // silence) on its first half, then the new one, which has to read the
+    // inputs from the middle of the block on, as poly-dsp.h's computeSlice
+    // gives them, faded in from 1/32.
+    const generator = new FaustPolyDspGenerator();
+    await generator.compile(
+        compiler,
+        'thru',
+        'freq = hslider("freq", 440, 20, 20000, 0.01); gain = hslider("gain", 0.8, 0, 1, 0.001); process = _ * (button("gate") + 0 * (freq + gain));',
+        '-double'
+    );
+    const p = await generator.createOfflineProcessor(SAMPLE_RATE, BLOCK, 1);
+    const ramp = Float64Array.from({ length: BLOCK * 3 }, (_, i) => i % BLOCK);
+    const log = console.log;
+    console.log = () => {};
+    let out;
+    try {
+        out = p.render([ramp], BLOCK * 3, {
+            events: [
+                { frame: 0, apply: () => p.keyOn(0, 60, 100) },
+                // at the top of the second block: the steal crossfades at
+                // the top of the third
+                { frame: BLOCK, apply: () => p.keyOn(0, 64, 100) }
+            ]
+        })[0];
+    } finally {
+        console.log = log;
+    }
+    const half = BLOCK / 2;
+    const third = out.subarray(BLOCK * 2);
+    for (let i = 0; i < half; i++) assert.equal(third[i], 0, `frame ${i}`);
+    for (let i = 0; i < half; i++) {
+        assert.equal(third[half + i], ((half + i) * (i + 1)) / half);
+    }
+});

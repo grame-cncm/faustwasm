@@ -37,6 +37,13 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /** @type {Mutant[]} */
 const MUTANTS = [
     {
+        what: "a stolen voice's second half reads the inputs from the start of the block",
+        file: 'src/FaustWebAudioDsp.ts',
+        from: 'toSecondHalf?.();',
+        to: '',
+        tests: 'test/unit/offline-timed.test.mjs'
+    },
+    {
         what: 'a timed offline event lands at its frame in the block, not in the render',
         file: 'src/FaustOfflineProcessor.ts',
         from: 'frame: event.frame - l,',

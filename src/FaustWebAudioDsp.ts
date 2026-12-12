@@ -1253,6 +1253,15 @@ export class FaustBaseWebAudioDsp implements IFaustBaseWebAudioDsp {
      * Each slice sets this before rendering, so nothing outside `compute`
      * depends on where the previous slice left the tables.
      */
+    /** Point the input channel table alone at frame `offset` of the block. */
+    protected setInputOffset(offset: number) {
+        const bytes = offset * this.fSampleSize;
+        for (let chan = 0; chan < this.fInBase.length; chan++) {
+            this.fHEAP32[(this.fAudioInputs >> 2) + chan] =
+                this.fInBase[chan] + bytes;
+        }
+    }
+
     protected setBufferOffset(offset: number) {
         const bytes = offset * this.fSampleSize;
         for (let chan = 0; chan < this.fInBase.length; chan++) {
@@ -2465,11 +2474,21 @@ export class FaustWebAudioDspVoice {
         }
     }
 
+    /**
+     * Render a stolen voice over a block: the note it loses on the first
+     * half, the next one on the second.
+     *
+     * @param toSecondHalf - called between the halves: the caller points the
+     * channel table at `$inputs` to the inputs of the second half, as
+     * `computeSlice(slice, count - slice, inputs, ...)` does in poly-dsp.h.
+     * Without it, both halves read the inputs from the start of the block.
+     */
     computeLegato(
         bufferSize: number,
         $inputs: number,
         $outputZero: number,
-        $outputsHalf: number
+        $outputsHalf: number,
+        toSecondHalf?: () => void
     ) {
         // `>> 1` rather than `/ 2` because `bufferSize` need not be even, and
         // wasm counts whole frames. The second half takes the remainder.
@@ -2485,6 +2504,9 @@ export class FaustWebAudioDspVoice {
 
         // Start next keyOn
         this.keyOn(this.fNextNote, this.fNextVel);
+
+        // The second half reads the second half of the inputs
+        toSecondHalf?.();
 
         // Compute on second half buffer
         this.fAPI.compute(this.fDSP, bufferSize - size, $inputs, $outputsHalf);
@@ -2598,13 +2620,16 @@ export class FaustPolyWebAudioDsp
         this.fVoiceTable.forEach((voice) => {
             if (voice.fCurNote !== FaustWebAudioDspVoice.kLegatoVoice) return;
             stolen.push(voice);
-            // Play from current note and next note
+            // Play from current note and next note, each half on its own
+            // half of the inputs
             voice.computeLegato(
                 this.fBufferSize,
                 this.fAudioInputs,
                 this.fAudioMixing,
-                this.fAudioMixingHalf
+                this.fAudioMixingHalf,
+                () => this.setInputOffset(this.fBufferSize >> 1)
             );
+            this.setInputOffset(0);
             // FadeOut on first half buffer
             this.fInstance.mixerAPI.fadeOut(
                 this.fBufferSize >> 1,
