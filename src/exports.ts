@@ -24,3 +24,4 @@ export * from './FaustDspGenerator';
 export * from './LibFaust';
 
 export * from './types';
+export type { FaustModuleFile, FaustModuleFiles } from './loadFaustModule';

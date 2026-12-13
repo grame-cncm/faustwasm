@@ -47,6 +47,10 @@ import {
 } from './generated/workletSources';
 import instantiateFaustModuleFromFile from './instantiateFaustModuleFromFile';
 import LibFaust from './LibFaust';
+import {
+    kSharedMonoProcessor,
+    kSharedPolyProcessor
+} from './worklet/sharedProcessorNames';
 
 /**
  * Construct an AudioWorklet node, translating the one failure the browser
@@ -81,6 +85,123 @@ const createWorkletNode = <N>(
         );
     }
 };
+
+/**
+ * The shared worklet modules added to each context, by URL, as the promise of
+ * their `addModule`: a module is added once per context, even when several
+ * nodes are created at the same time.
+ */
+const gSharedWorkletModules = new WeakMap<
+    BaseAudioContext,
+    Map<string, Promise<void>>
+>();
+
+/**
+ * Add the shared processor module at `url` to `context`, once.
+ *
+ * A failure is not kept, so that a later node can try again, and it names the
+ * URL: the browser's own error for a module it could not load does not.
+ */
+const addSharedWorkletModule = (
+    context: BaseAudioContext,
+    url: string | URL
+): Promise<void> => {
+    const key = String(url);
+    let modules = gSharedWorkletModules.get(context);
+    if (!modules) {
+        modules = new Map();
+        gSharedWorkletModules.set(context, modules);
+    }
+    let added = modules.get(key);
+    if (!added) {
+        const forget = modules;
+        added = context.audioWorklet.addModule(key).catch((error) => {
+            forget.delete(key);
+            const failure = new Error(
+                `Faust: the AudioWorklet module at ${key} did not load. ` +
+                    `It has to be dist/worklet/faust-processor.js of the same version of ` +
+                    `@grame/faustwasm, served as JavaScript, from an origin the page's ` +
+                    `Content Security Policy allows in script-src. ` +
+                    `Original error: ${error instanceof Error ? error.message : String(error)}`
+            );
+            (failure as Error & { cause?: unknown }).cause = error;
+            throw failure;
+        });
+        modules.set(key, added);
+    }
+    return added;
+};
+
+/** Appended to the error of a node whose shared processor did not register. */
+const sharedModuleCause = (url: string | URL) =>
+    `The module at ${String(url)} has to be dist/worklet/faust-processor.js ` +
+    `of the same version of @grame/faustwasm.`;
+
+/**
+ * Where an AudioWorklet node finds its processor, for the `createNode` of
+ * either generator.
+ */
+export interface FaustWorkletOptions {
+    /**
+     * The URL of `dist/worklet/faust-processor.js`, served by the application
+     * (a copy of the file of this same version of the package).
+     *
+     * With it, the node runs in that module, which serves every program and
+     * is added to a context once: nothing is loaded from a `blob:` URL, so a
+     * Content Security Policy with `script-src 'self' 'wasm-unsafe-eval'` is
+     * enough. `processorName` is then not used.
+     *
+     * Its processors declare no AudioParam, since the program is not known
+     * when the module loads: the node's `parameters` is empty, and
+     * `setParamValue` writes controls by message, on the frame of its `time`.
+     *
+     * Without it, the processor is generated for the program and loaded from a
+     * `blob:` URL, as before. Ignored by a ScriptProcessorNode.
+     */
+    workletURL?: string | URL;
+}
+
+/** The arguments of `FaustMonoDspGenerator.createNode`, as one object. */
+export interface FaustMonoNodeOptions<
+    SP extends boolean = false
+> extends FaustWorkletOptions {
+    /** DSP name, can be used for processorName; default: the compiled one */
+    name?: string;
+    /** Default: the compiled factory */
+    factory?: LooseFaustDspFactory;
+    /** Whether to create a ScriptProcessorNode rather than an AudioWorkletNode */
+    sp?: SP;
+    /** The buffer size of a ScriptProcessorNode, 1024 frames by default */
+    bufferSize?: number;
+    /** AudioWorklet Processor name, for a processor loaded from a `blob:` URL */
+    processorName?: string;
+    /** Additional AudioWorklet Processor options */
+    processorOptions?: Record<string, any>;
+}
+
+/** The arguments of `FaustPolyDspGenerator.createNode`, as one object. */
+export interface FaustPolyNodeOptions<
+    SP extends boolean = false
+> extends FaustWorkletOptions {
+    /** The number of voices */
+    voices: number;
+    /** DSP name, can be used for processorName; default: the compiled one */
+    name?: string;
+    /** Default: the compiled voice factory */
+    voiceFactory?: LooseFaustDspFactory;
+    /** Default: the mixer loaded by `compile` */
+    mixerModule?: WebAssembly.Module;
+    /** Default: the compiled effect factory, if any */
+    effectFactory?: LooseFaustDspFactory | null;
+    /** Whether to create a ScriptProcessorNode rather than an AudioWorkletNode */
+    sp?: SP;
+    /** The buffer size of a ScriptProcessorNode, 1024 frames by default */
+    bufferSize?: number;
+    /** AudioWorklet Processor name, for a processor loaded from a `blob:` URL */
+    processorName?: string;
+    /** Additional AudioWorklet Processor options, `stopLevel` included */
+    processorOptions?: Record<string, any>;
+}
 
 export interface GeneratorSupportingSoundfiles {
     /**
@@ -158,6 +279,20 @@ export interface IFaustMonoDspGenerator extends GeneratorSupportingSoundfiles {
         bufferSize?: number,
         processorName?: string,
         processorOptions?: Record<string, any>
+    ): Promise<IFaustMonoWebAudioNode | null>;
+
+    /**
+     * Create a monophonic WebAudio node, with the arguments of the positional
+     * form above as one object, plus `workletURL`: where to load the
+     * AudioWorklet processor from instead of a `blob:` URL.
+     *
+     * @param context - the WebAudio context
+     * @param options - the node's options, all optional
+     * @returns the compiled WebAudio node or 'null' if failure
+     */
+    createNode(
+        context: BaseAudioContext,
+        options: FaustMonoNodeOptions<boolean>
     ): Promise<IFaustMonoWebAudioNode | null>;
 
     /**
@@ -272,6 +407,20 @@ export interface IFaustPolyDspGenerator extends GeneratorSupportingSoundfiles {
     ): Promise<IFaustPolyWebAudioNode | null>;
 
     /**
+     * Create a polyphonic WebAudio node, with the arguments of the positional
+     * form above as one object, plus `workletURL`: where to load the
+     * AudioWorklet processor from instead of a `blob:` URL.
+     *
+     * @param context - the WebAudio context
+     * @param options - the node's options; `voices` is required
+     * @returns the compiled WebAudio node or 'null' if failure
+     */
+    createNode(
+        context: BaseAudioContext,
+        options: FaustPolyNodeOptions<boolean>
+    ): Promise<IFaustPolyWebAudioNode | null>;
+
+    /**
      * Create a monophonic Offline processor.
      *
      * @param sampleRate - the sample rate in Hz
@@ -363,14 +512,70 @@ export class FaustMonoDspGenerator implements IFaustMonoDspGenerator {
         return Object.keys(map);
     }
 
-    async createNode<SP extends boolean = false>(
+    createNode<SP extends boolean = false>(
+        context: BaseAudioContext,
+        options: FaustMonoNodeOptions<SP>
+    ): Promise<
+        SP extends true
+            ? FaustMonoScriptProcessorNode | null
+            : FaustMonoAudioWorkletNode | null
+    >;
+    createNode<SP extends boolean = false>(
+        context: BaseAudioContext,
+        name?: string,
+        factory?: LooseFaustDspFactory,
+        sp?: SP,
+        bufferSize?: number,
+        processorName?: string,
+        processorOptions?: Record<string, any>
+    ): Promise<
+        SP extends true
+            ? FaustMonoScriptProcessorNode | null
+            : FaustMonoAudioWorkletNode | null
+    >;
+    createNode<SP extends boolean = false>(
+        context: BaseAudioContext,
+        nameOrOptions?: string | FaustMonoNodeOptions<SP>,
+        ...rest: [
+            factory?: LooseFaustDspFactory,
+            sp?: SP,
+            bufferSize?: number,
+            processorName?: string,
+            processorOptions?: Record<string, any>
+        ]
+    ) {
+        if (nameOrOptions === null || typeof nameOrOptions !== 'object')
+            return this.createNodeAux<SP>(context, nameOrOptions, ...rest);
+        const {
+            name,
+            factory,
+            sp,
+            bufferSize,
+            processorName,
+            processorOptions,
+            workletURL
+        } = nameOrOptions;
+        return this.createNodeAux<SP>(
+            context,
+            name,
+            factory,
+            sp,
+            bufferSize,
+            processorName,
+            processorOptions,
+            workletURL
+        );
+    }
+
+    private async createNodeAux<SP extends boolean = false>(
         context: BaseAudioContext,
         name = this.name,
         factory = this.factory as LooseFaustDspFactory,
         sp = false as SP,
         bufferSize = 1024,
         processorName = factory?.shaKey || name,
-        processorOptions: Record<string, any> = {}
+        processorOptions: Record<string, any> = {},
+        workletURL?: string | URL
     ): Promise<
         SP extends true
             ? FaustMonoScriptProcessorNode | null
@@ -407,6 +612,27 @@ export class FaustMonoDspGenerator implements IFaustMonoDspGenerator {
             Object.setPrototypeOf(sp, FaustMonoScriptProcessorNode.prototype);
             sp.setupNode(monoDsp);
             return sp as SP extends true
+                ? FaustMonoScriptProcessorNode
+                : FaustMonoAudioWorkletNode;
+        } else if (workletURL) {
+            // The shared module: one processor for every program, which
+            // reads the program from the options below
+            await addSharedWorkletModule(context, workletURL);
+            const node = createWorkletNode(
+                kSharedMonoProcessor,
+                () =>
+                    new FaustMonoAudioWorkletNode(context, {
+                        processorOptions: {
+                            factory,
+                            sampleSize,
+                            ...processorOptions,
+                            // Last: the processor the node is made of
+                            name: kSharedMonoProcessor
+                        }
+                    }),
+                sharedModuleCause(workletURL)
+            );
+            return node as SP extends true
                 ? FaustMonoScriptProcessorNode
                 : FaustMonoAudioWorkletNode;
         } else {
@@ -790,7 +1016,74 @@ process = adaptorIns(dsp_code.process) : dsp_code.effect : adaptorOuts(dsp_code.
         return Object.keys({ ...effectMap, ...map });
     }
 
-    async createNode<SP extends boolean = false>(
+    createNode<SP extends boolean = false>(
+        context: BaseAudioContext,
+        options: FaustPolyNodeOptions<SP>
+    ): Promise<
+        SP extends true
+            ? FaustPolyScriptProcessorNode | null
+            : FaustPolyAudioWorkletNode | null
+    >;
+    createNode<SP extends boolean = false>(
+        context: BaseAudioContext,
+        voices: number,
+        name?: string,
+        voiceFactory?: LooseFaustDspFactory,
+        mixerModule?: WebAssembly.Module,
+        effectFactory?: LooseFaustDspFactory | null,
+        sp?: SP,
+        bufferSize?: number,
+        processorName?: string,
+        processorOptions?: Record<string, any>
+    ): Promise<
+        SP extends true
+            ? FaustPolyScriptProcessorNode | null
+            : FaustPolyAudioWorkletNode | null
+    >;
+    createNode<SP extends boolean = false>(
+        context: BaseAudioContext,
+        voicesOrOptions: number | FaustPolyNodeOptions<SP>,
+        ...rest: [
+            name?: string,
+            voiceFactory?: LooseFaustDspFactory,
+            mixerModule?: WebAssembly.Module,
+            effectFactory?: LooseFaustDspFactory | null,
+            sp?: SP,
+            bufferSize?: number,
+            processorName?: string,
+            processorOptions?: Record<string, any>
+        ]
+    ) {
+        if (voicesOrOptions === null || typeof voicesOrOptions !== 'object')
+            return this.createNodeAux<SP>(context, voicesOrOptions, ...rest);
+        const {
+            voices,
+            name,
+            voiceFactory,
+            mixerModule,
+            effectFactory,
+            sp,
+            bufferSize,
+            processorName,
+            processorOptions,
+            workletURL
+        } = voicesOrOptions;
+        return this.createNodeAux<SP>(
+            context,
+            voices,
+            name,
+            voiceFactory,
+            mixerModule,
+            effectFactory,
+            sp,
+            bufferSize,
+            processorName,
+            processorOptions,
+            workletURL
+        );
+    }
+
+    private async createNodeAux<SP extends boolean = false>(
         context: BaseAudioContext,
         voices: number,
         name = this.name,
@@ -801,7 +1094,8 @@ process = adaptorIns(dsp_code.process) : dsp_code.effect : adaptorOuts(dsp_code.
         bufferSize = 1024,
         processorName = (voiceFactory?.shaKey || '') +
             (effectFactory?.shaKey || '') || `${name}_poly`,
-        processorOptions: Record<string, any> = {}
+        processorOptions: Record<string, any> = {},
+        workletURL?: string | URL
     ): Promise<
         SP extends true
             ? FaustPolyScriptProcessorNode | null
@@ -858,6 +1152,30 @@ process = adaptorIns(dsp_code.process) : dsp_code.effect : adaptorOuts(dsp_code.
             Object.setPrototypeOf(sp, FaustPolyScriptProcessorNode.prototype);
             sp.setupNode(polyDsp);
             return sp as SP extends true
+                ? FaustPolyScriptProcessorNode
+                : FaustPolyAudioWorkletNode;
+        } else if (workletURL) {
+            // The shared module: one processor for every program, which
+            // reads the program from the options below
+            await addSharedWorkletModule(context, workletURL);
+            const node = createWorkletNode(
+                kSharedPolyProcessor,
+                () =>
+                    new FaustPolyAudioWorkletNode(context, {
+                        processorOptions: {
+                            voiceFactory,
+                            mixerModule,
+                            voices,
+                            sampleSize,
+                            effectFactory: effectFactory || undefined,
+                            ...processorOptions,
+                            // Last: the processor the node is made of
+                            name: kSharedPolyProcessor
+                        }
+                    }),
+                sharedModuleCause(workletURL)
+            );
+            return node as SP extends true
                 ? FaustPolyScriptProcessorNode
                 : FaustPolyAudioWorkletNode;
         } else {

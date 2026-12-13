@@ -475,6 +475,48 @@ process = ba.pulsen(1, 10000) : pm.djembe(60, 0.3, 0.4, 1);
 })();
 ```
 
+### Without `blob:` URLs (Content Security Policy)
+
+`instantiateFaustModuleFromFile` imports `libfaust-wasm.js` from a `blob:` URL, and `createNode` loads the AudioWorklet processor it generates for each program from another one. A page whose [Content Security Policy](https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP) leaves `blob:` out of `script-src` refuses both. Two other routes load only files the page serves itself, so that `script-src 'self' 'wasm-unsafe-eval'` is enough:
+
+- `instantiateFaustModule(FaustModule, { wasm, data })` instantiates libfaust from its emscripten module, imported the ordinary way from `libfaust-wasm/libfaust-wasm.mjs` (the ES module form of `libfaust-wasm.js`, which a bundler takes without a plugin), and from its two files, each given as an `ArrayBuffer`, a typed array, a `Blob`, a `Response`, or a URL to fetch.
+- `createNode(context, { workletURL })` runs the node in `dist/worklet/faust-processor.js`, one processor module for every program, which the application serves. It is added to a context once; each node brings its program (factory, JSON, compiled `WebAssembly.Module`) in its `processorOptions`. The polyphonic `createNode` takes the same option, with `voices`.
+
+```JavaScript
+import {
+    instantiateFaustModule,
+    LibFaust,
+    FaustCompiler,
+    FaustMonoDspGenerator,
+    FaustPolyDspGenerator
+} from "@grame/faustwasm";
+import FaustModule from "@grame/faustwasm/libfaust-wasm/libfaust-wasm.mjs";
+// URLs of the three files, here as Vite gives them: any URL the page serves will do,
+// such as a copy of each file in a public folder
+import wasm from "@grame/faustwasm/libfaust-wasm/libfaust-wasm.wasm?url";
+import data from "@grame/faustwasm/libfaust-wasm/libfaust-wasm.data?url";
+import workletURL from "@grame/faustwasm/dist/worklet/faust-processor.js?url";
+
+const faustModule = await instantiateFaustModule(FaustModule, { wasm, data });
+const compiler = new FaustCompiler(new LibFaust(faustModule));
+
+const mono = new FaustMonoDspGenerator();
+await mono.compile(compiler, "osc", 'import("stdfaust.lib"); process = os.osc(440);', "-ftz 2");
+const node = await mono.createNode(audioContext, { workletURL });
+
+const poly = new FaustPolyDspGenerator();
+await poly.compile(compiler, "instrument", instrumentCode, "-ftz 2");
+const instrument = await poly.createNode(audioContext, { voices: 8, workletURL });
+```
+
+The options object of `createNode` takes every argument of the positional form (`name`, `factory`, `sp`, `bufferSize`, `processorName`, `processorOptions`, and for the polyphonic one `voices`, `voiceFactory`, `mixerModule`, `effectFactory`), which keeps working as before: without `workletURL`, the processor is generated and loaded from a `blob:` URL. The file at `workletURL` has to come from the same version of the package as the code that creates the nodes.
+
+What changes for a node of the shared module:
+- It has no AudioParams (`node.parameters` is empty), since its processor is registered before any program is known. `setParamValue(path, value, time)` writes the control by message, applied on the frame of `time` (see [Sample-accurate scheduling](#sample-accurate-scheduling)), and `getParamValue` returns the value last written, the control's `init` before that. What only an AudioParam offers is not available: ramps, and connecting a signal to a control.
+- `processorName` is not used.
+
+`createFFTNode` and `FaustDspGenerator.createFaustNode` still load from `blob:` URLs. Under Node, `libfaust-wasm.mjs` needs Node 20.16 or later; `instantiateFaustModule` takes the files as bytes there (`fs.readFileSync`), since Node's `fetch` reads no `file:` URL. The bundled variants (`dist/esm-bundle`, `dist/cjs-bundle`) export an `instantiateFaustModule` of their own, whose module and files default to the ones they embed, and which takes `{ wasm, data }` too.
+
 ### Steppable diagrams
 
 With `-sst <n>` in the arguments of `FaustSvgDiagrams.from`, the diagrams show, on each wire, the value of its signal for samples 0 to n-1, computed by the compiler, with a player to step through them: arrow keys, a table of values over time, a guess mode. `FaustSvgDiagrams.display` shows a diagram in a page, starts its player and follows its links to the sub-diagrams:
@@ -603,6 +645,14 @@ npx playwright install chromium
 npm run measure
 ```
 
+`test/browser/no-blob.mjs` checks the routes of [Without `blob:` URLs](#without-blob-urls-content-security-policy) in a real browser: it serves a page under `Content-Security-Policy: script-src 'self' 'wasm-unsafe-eval'`, which loads libfaust with `instantiateFaustModule`, compiles a mono and a polyphonic program, renders each through a node of the shared processor module in an `OfflineAudioContext`, and requires the samples to match `FaustOfflineProcessor` exactly; the two `blob:` routes must be refused. It launches an installed browser as a plain program, with no driver to install: Google Chrome (or Chromium) and Firefox headless, Safari in a tab of its own, which stays open:
+
+```bash
+npm run test-browser
+npm run test-browser -- --browser firefox
+npm run test-browser -- --browser safari
+```
+
 CLI tests live in `test/cli` and run the scripts in `scripts/` as real processes, checking what they leave on disk. They cover every output mode of `faust2wasm.js` (default template, `-no-template`, `-standalone`, `-pwa`, `-remote`, each with and without `-poly`), every `.dsp` file in `test/` -- each one compiled, then loaded back from the generated `dsp-module.wasm` and `dsp-meta.json` and rendered offline -- and the edge cases: `-I` include handling, argument parsing, failure modes, and concurrent invocations. `faust2svg`, `faust2cmajor` and `faust2sndfile` are covered too, the latter by reading `-sr`, `-bd` and `-c` back out of the generated WAV header. They need no browser:
 
 ```bash
@@ -672,6 +722,8 @@ It consists in 3 different files:
 - `libfaust-wasm.wasm` : the Faust compiler provided as a WebAssembly module 
 - `libfaust-wasm.js` : a Javascript loader of the WebAssembly module
 - `libfaust-wasm.data` : a virtual file system containing the Faust libraries.
+
+The package also ships `libfaust-wasm.mjs`, the same loader as an ES module, for `instantiateFaustModule` (see [Without `blob:` URLs](#without-blob-urls-content-security-policy)).
 
 The C++ code is compiled with [Emscripten](https://emscripten.org) and interfaced in `LibFaust.ts` and `types.ts`files. The loader will take care of providing an instance of the Faust WebAssembly module and of the associated virtual file system (libfaust-wasm.data).
 

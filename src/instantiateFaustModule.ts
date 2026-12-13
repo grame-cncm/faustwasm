@@ -1,43 +1,51 @@
 import factoryFn from '../libfaust-wasm/libfaust-wasm.cjs';
 import wasmBinary from '../libfaust-wasm/libfaust-wasm.wasm';
 import dataBinary from '../libfaust-wasm/libfaust-wasm.data';
+import instantiateFaustModuleFromData, {
+    FaustModuleFile,
+    FaustModuleFiles
+} from './loadFaustModule';
+import type { FaustModule, FaustModuleFactory } from './types';
 
 export const FaustModuleFactoryFn = factoryFn;
 export const FaustModuleFactoryWasm = wasmBinary;
 export const FaustModuleFactoryData = dataBinary;
 
+/** Whether the second argument is `{ wasm, data }` rather than the data file. */
+const isFiles = (
+    arg: FaustModuleFile | Partial<FaustModuleFiles> | undefined
+): arg is Partial<FaustModuleFiles> =>
+    !!arg &&
+    typeof arg === 'object' &&
+    !ArrayBuffer.isView(arg) &&
+    ('wasm' in arg || 'data' in arg);
+
 /**
- * Instantiate `FaustModule` using bundled binaries. Module constructor and files can be overriden.
+ * Instantiate `FaustModule` using bundled binaries. Module constructor and files can be overriden,
+ * either as `{ wasm, data }` like the `instantiateFaustModule` of the unbundled package, or as
+ * positional `data` then `wasm`.
  */
-const instantiateFaustModule = async (
-    FaustModuleFactoryIn = factoryFn,
-    dataBinaryIn = dataBinary,
-    wasmBinaryIn = wasmBinary
-) => {
-    const g = globalThis as any;
-    if (g.AudioWorkletGlobalScope) {
-        g.importScripts = () => {};
-        g.self = { location: { href: '' } };
-    }
-    const faustModule = await FaustModuleFactoryIn({
-        // Create a copy to guarantee a standard ArrayBuffer
-        wasmBinary: new Uint8Array(wasmBinaryIn).buffer,
-        getPreloadedPackage: (
-            remotePackageName: string,
-            remotePackageSize: number
-        ) => {
-            if (remotePackageName === 'libfaust-wasm.data') {
-                // Create a copy to guarantee a standard ArrayBuffer
-                return new Uint8Array(dataBinaryIn).buffer;
-            }
-            return new ArrayBuffer(0);
-        }
+function instantiateFaustModule(
+    FaustModuleFactoryIn?: FaustModuleFactory,
+    files?: Partial<FaustModuleFiles>
+): Promise<FaustModule>;
+function instantiateFaustModule(
+    FaustModuleFactoryIn?: FaustModuleFactory,
+    dataBinaryIn?: FaustModuleFile,
+    wasmBinaryIn?: FaustModuleFile
+): Promise<FaustModule>;
+function instantiateFaustModule(
+    FaustModuleFactoryIn: FaustModuleFactory = factoryFn,
+    dataOrFiles: FaustModuleFile | Partial<FaustModuleFiles> = dataBinary,
+    wasmBinaryIn: FaustModuleFile = wasmBinary
+) {
+    const files = isFiles(dataOrFiles)
+        ? dataOrFiles
+        : { data: dataOrFiles, wasm: wasmBinaryIn };
+    return instantiateFaustModuleFromData(FaustModuleFactoryIn, {
+        wasm: files.wasm ?? wasmBinary,
+        data: files.data ?? dataBinary
     });
-    if (g.AudioWorkletGlobalScope) {
-        delete g.importScripts;
-        delete g.self;
-    }
-    return faustModule;
-};
+}
 
 export default instantiateFaustModule;

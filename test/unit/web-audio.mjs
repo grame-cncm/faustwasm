@@ -22,6 +22,7 @@
  * schedule anything.
  */
 import { resolveObjectURL } from 'node:buffer';
+import { readFile } from 'node:fs/promises';
 
 /** The render quantum, fixed by the Web Audio API. */
 export const BLOCK = 128;
@@ -246,6 +247,13 @@ export class FakeAudioContext {
         this.sampleRate = sampleRate;
         this.audioWorklet = {
             /**
+             * The URL of every `addModule` call, in order, so a test can
+             * count them.
+             *
+             * @type {string[]}
+             */
+            added: [],
+            /**
              * Run a module in this process instead of in a worklet thread.
              *
              * The URL is the blob `createNode` built from the pre-built
@@ -254,8 +262,20 @@ export class FakeAudioContext {
              * into a failure. Wrapped in a function so its
              * top-level declarations stay local and a second module can be
              * added without colliding with the first.
+             *
+             * A `file:` URL stands for a module a page would serve, such as
+             * the shared processor module of `workletURL`: its file is read
+             * and run the same way. Anything else fails, as a URL the browser
+             * cannot load does.
+             *
+             * @param {string} url
              */
             addModule: async (url) => {
+                this.audioWorklet.added.push(url);
+                if (url.startsWith('file:')) {
+                    new Function(await readFile(new URL(url), 'utf8'))();
+                    return;
+                }
                 const blob = resolveObjectURL(url);
                 if (!blob) throw new Error(`cannot resolve ${url}`);
                 new Function(await blob.text())();

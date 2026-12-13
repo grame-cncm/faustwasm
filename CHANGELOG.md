@@ -2,6 +2,11 @@
 
 Release notes start at 0.21.0. Dates come from the version commits. Each version links to its full commit history since the previous release.
 
+## Unreleased
+
+- Added `instantiateFaustModule(FaustModule, { wasm, data })` to the unbundled package, with `libfaust-wasm/libfaust-wasm.mjs`, the ES module form of `libfaust-wasm.js`: libfaust loads without a `blob:` import and without a bundler plugin. The bundled variants' `instantiateFaustModule` takes `{ wasm, data }` too.
+- Added a `workletURL` option to `createNode` (mono and poly), in a new options-object form: the node runs in `dist/worklet/faust-processor.js`, one processor module for every program, added once per context, instead of a processor generated per program and loaded from a `blob:` URL. With both, a page needs no `blob:` in its Content Security Policy.
+
 ## [0.23.2](https://github.com/grame-cncm/faustwasm/compare/e2cc1a3...3c05931) (2026-11-29)
 
 - MIDI control mappings now drive buttons and checkboxes from 0 to 1.

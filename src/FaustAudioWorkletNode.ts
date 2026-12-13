@@ -18,6 +18,10 @@ import type {
     FaustUIItem
 } from './types';
 import { FaustAudioWorkletNodeCommunicator } from './FaustAudioWorkletCommunicator';
+import {
+    kSharedMonoProcessor,
+    kSharedPolyProcessor
+} from './worklet/sharedProcessorNames';
 
 /**
  * Base class for Monophonic and Polyphonic AudioWorkletNode
@@ -51,6 +55,14 @@ export class FaustAudioWorkletNode<
      * until the next write of either.
      */
     protected fAudioThreadValues: Record<string, number> = {};
+    /**
+     * The node's own writes, for a node of the shared processor module: its
+     * processors declare no AudioParam (see `src/worklet/sharedProcessor.ts`),
+     * so `getParamValue` answers from here what it otherwise reads from the
+     * `AudioParam`, starting from each control's `init`. Null for a generated
+     * processor.
+     */
+    protected fParamValues: Record<string, number> | null = null;
     #hasAccInput = false;
     #hasGyrInput = false;
 
@@ -88,6 +100,8 @@ export class FaustAudioWorkletNode<
         this.fNonFiniteHandler = null;
         this.fDescriptor = [];
         this.fParamAliases = {};
+        if (name === kSharedMonoProcessor || name === kSharedPolyProcessor)
+            this.fParamValues = {};
 
         // Parse UI
         this.fInputsItems = [];
@@ -102,6 +116,8 @@ export class FaustAudioWorkletNode<
                 // Keep inputs adresses
                 this.fInputsItems.push(item.address);
                 this.fDescriptor.push(item);
+                if (this.fParamValues)
+                    this.fParamValues[item.address] = item.init || 0;
                 const registerAlias = (alias: string) => {
                     if (!this.fParamAliases[alias]) {
                         this.fParamAliases[alias] = item.address;
@@ -370,10 +386,20 @@ export class FaustAudioWorkletNode<
      *
      * Unlike a note, a negative `time` throws instead of arriving late, and
      * nothing is sent. `AudioParam.setValueAtTime` is what rejects it, which
-     * is why that call comes first.
+     * is why that call comes first. A node of the shared processor module,
+     * which has no AudioParam, refuses it the same way.
      */
     setParamValue(path: string, value: number, time?: number) {
         const resolved = this.fParamAliases[path] || path;
+        if (this.fParamValues) {
+            if (time !== undefined && !(Number.isFinite(time) && time >= 0))
+                throw new RangeError(
+                    `Faust: setParamValue time must be a finite time from 0 on, not ${time}`
+                );
+            // Written now, whatever `time`: there is no AudioParam to hold
+            // the value until then
+            this.fParamValues[resolved] = value;
+        }
         // The AudioParam first, because it is the half that can refuse:
         // `setValueAtTime` throws on a negative or NaN time. Posting first
         // would leave the DSP holding a value the AudioParam rejected, with
@@ -401,7 +427,9 @@ export class FaustAudioWorkletNode<
             return this.fAudioThreadValues[resolved];
         // Otherwise the AudioParam: the node's own writes, automation included
         const param = this.parameters.get(resolved);
-        return param ? param.value : 0;
+        if (param) return param.value;
+        // A node of the shared module, which keeps them itself
+        return this.fParamValues?.[resolved] ?? 0;
     }
 
     getParams() {

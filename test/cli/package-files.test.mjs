@@ -9,6 +9,10 @@
  *
  * Sentinel files are placed where a user's would be, for the time of the
  * check, and removed afterwards.
+ *
+ * The same goes the other way for two built files that git ignores, the ES
+ * module form of libfaust-wasm.js and the shared AudioWorklet processor
+ * module: only the `files` list ships them.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -59,4 +63,25 @@ test('the npm package ships the Max examples, not what a user makes next to them
         for (const file of sentinels) fs.rmSync(file, { force: true });
         for (const dir of made) fs.rmSync(dir, { recursive: true, force: true });
     }
+});
+
+test('the npm package ships the files that load Faust without blob: URLs', { timeout: 60000 }, () => {
+    // Both are built, and ignored by git: only the `files` list of
+    // package.json puts them in the package, from disk
+    for (const built of ['libfaust-wasm/libfaust-wasm.mjs', 'dist/worklet/faust-processor.js'])
+        assert.ok(fs.existsSync(path.join(ROOT, built)), `${built} has to have been built`);
+    const result = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], {
+        cwd: ROOT,
+        encoding: 'utf8'
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const files = JSON.parse(result.stdout)[0].files.map((/** @type {{ path: string }} */ f) => f.path);
+    for (const shipped of [
+        'libfaust-wasm/libfaust-wasm.mjs',
+        'libfaust-wasm/libfaust-wasm.d.mts',
+        'libfaust-wasm/libfaust-wasm.wasm',
+        'libfaust-wasm/libfaust-wasm.data',
+        'dist/worklet/faust-processor.js'
+    ])
+        assert.ok(files.includes(shipped), `${shipped} is shipped`);
 });

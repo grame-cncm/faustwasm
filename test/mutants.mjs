@@ -895,6 +895,34 @@ const MUTANTS = [
         from: 'clearInterval(handle);',
         to: '',
         tests: 'test/cli/event-loop.test.mjs'
+    },
+    {
+        what: "instantiateFaustModule hands the caller's ArrayBuffer to emscripten, which keeps it as libfaust's file system",
+        file: 'src/loadFaustModule.ts',
+        from: '        return new Uint8Array(source).slice().buffer;',
+        to: '        return source as ArrayBuffer;',
+        tests: 'test/unit/load-module.test.mjs'
+    },
+    {
+        what: 'every node of the shared worklet module adds it to its context again',
+        file: 'src/FaustDspGenerator.ts',
+        from: '        modules.set(key, added);',
+        to: '',
+        tests: 'test/unit/worklet-url.test.mjs'
+    },
+    {
+        what: 'a poly node of the shared worklet module leaves its effect behind',
+        file: 'src/FaustDspGenerator.ts',
+        from: '                            effectFactory: effectFactory || undefined,\n                            ...processorOptions,\n                            // Last',
+        to: '                            ...processorOptions,\n                            // Last',
+        tests: 'test/unit/worklet-url.test.mjs'
+    },
+    {
+        what: 'a node of the shared worklet module, which has no AudioParam, answers 0 for a control it never wrote',
+        file: 'src/FaustAudioWorkletNode.ts',
+        from: 'this.fParamValues[item.address] = item.init || 0;',
+        to: '{}',
+        tests: 'test/unit/worklet-url.test.mjs'
     }
 ];
 
