@@ -1,6 +1,28 @@
 import type { FaustModuleFactory } from './types';
 
 /**
+ * A Node built-in module, obtained so that a browser bundler does not see it.
+ *
+ * An `import('fs')` in this file reaches `dist/esm/index.js`, where a bundler
+ * building a page resolves it, finds no `fs` for the browser, and warns that it
+ * externalized it (Vite does so for each of `fs` and `url`, on every build), so
+ * applications stubbed them out with a plugin. `process.getBuiltinModule`
+ * (Node 20.16, 22.3) is a plain call, which no bundler follows, as in the
+ * prelude of `libfaust-wasm.mjs`. Older versions fall back to `import()`, of a
+ * specifier in a variable and marked for Vite and webpack to leave alone.
+ */
+const nodeBuiltin = async <T>(name: string): Promise<T> => {
+    const nodeProcess = (
+        globalThis as {
+            process?: { getBuiltinModule?: (id: string) => unknown };
+        }
+    ).process;
+    if (typeof nodeProcess?.getBuiltinModule === 'function')
+        return nodeProcess.getBuiltinModule(name) as T;
+    return import(/* @vite-ignore */ /* webpackIgnore: true */ name);
+};
+
+/**
  * Load libfaust-wasm files, than instantiate libFaust
  * @param jsFile path to `libfaust-wasm.js`
  * @param dataFile path to `libfaust-wasm.data`
@@ -29,8 +51,9 @@ export default ${jsCode.match(jsCodeHead)?.[1]};
         dataBinary = await (await fetch(dataFile)).arrayBuffer();
         wasmBinary = await (await fetch(wasmFile)).arrayBuffer();
     } else {
-        const { promises: fs } = await import('fs');
-        const { pathToFileURL } = await import('url');
+        const { promises: fs } = await nodeBuiltin<typeof import('fs')>('fs');
+        const { pathToFileURL } =
+            await nodeBuiltin<typeof import('url')>('url');
         let jsCode = await fs.readFile(jsFile, { encoding: 'utf-8' });
         jsCode = `
 import process from "process";

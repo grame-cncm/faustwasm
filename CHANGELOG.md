@@ -4,6 +4,10 @@ Release notes start at 0.21.0. Dates come from the version commits. Each version
 
 ## Unreleased
 
+- `instantiateFaustModuleFromFile` gets Node's `fs` and `url` through `process.getBuiltinModule`, falling back to an `import()` that bundlers leave alone on Node older than 20.16: a browser build that imports `dist/esm` no longer warns that it externalized them, and needs no plugin to stub them out.
+
+## [0.25.0](https://github.com/grame-cncm/faustwasm/compare/5c181bf...2e6cb54) (2026-12-13)
+
 - Added `instantiateFaustModule(FaustModule, { wasm, data })` to the unbundled package, with `libfaust-wasm/libfaust-wasm.mjs`, the ES module form of `libfaust-wasm.js`: libfaust loads without a `blob:` import and without a bundler plugin. The bundled variants' `instantiateFaustModule` takes `{ wasm, data }` too.
 - Added a `workletURL` option to `createNode` (mono and poly), in a new options-object form: the node runs in `dist/worklet/faust-processor.js`, one processor module for every program, added once per context, instead of a processor generated per program and loaded from a `blob:` URL. With both, a page needs no `blob:` in its Content Security Policy.
 - Added a `workletURL` option to `createFFTNode`, in a new options-object form: the node runs in a module of the application that imports `dist/worklet/faust-fft-processor.js` and registers it with the application's FFT implementation (`registerFaustFFTProcessor(FFTUtils)`), instead of a module loaded from a `blob:` URL.

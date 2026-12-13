@@ -11,6 +11,11 @@
  *
  * The same check in a browser, under a Content Security Policy without
  * `blob:`, is `npm run test-browser` (test/browser/no-blob.mjs).
+ *
+ * Also `instantiateFaustModuleFromFile` under Node, on both ways it gets `fs`
+ * and `url`: `process.getBuiltinModule`, and the `import()` of older Node.
+ * Neither may be an `import` of a literal `fs` or `url` in `dist/esm`, which a
+ * bundler building a page resolves, and then warns it externalized.
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -198,4 +203,36 @@ test('a file that cannot be fetched fails with its URL, a bad argument with a Ty
         }),
         TypeError
     );
+});
+
+test('instantiateFaustModuleFromFile reads its files without getBuiltinModule too', async () => {
+    const getBuiltinModule = process.getBuiltinModule;
+    assert.equal(typeof getBuiltinModule, 'function', 'Node 20.16 or later');
+    let faustModule;
+    try {
+        // As on Node before 20.16
+        // @ts-expect-error: the property is not optional in @types/node
+        delete process.getBuiltinModule;
+        faustModule = await instantiateFaustModuleFromFile(
+            path.join(LIBFAUST, 'libfaust-wasm.js')
+        );
+    } finally {
+        process.getBuiltinModule = getBuiltinModule;
+    }
+    await compileAndRender(faustModule);
+});
+
+test('dist/esm imports neither fs nor url by name, which a bundler would resolve', () => {
+    const bundle = readFileSync(path.join(ROOT, 'dist/esm/index.js'), 'utf8');
+    const fsOrUrl = `["'](?:node:)?(?:fs|url)["']`;
+    // `import("fs")`, `require('url')`..., whatever comments lie in between
+    const call = new RegExp(
+        `\\b(?:import|require)\\s*\\((?:\\s*/\\*[\\s\\S]*?\\*/)*\\s*${fsOrUrl}`
+    );
+    assert.doesNotMatch(bundle, call);
+    // A static import is hoisted to the head of the bundle. Further down,
+    // `import ... from "url"` is the text of the module written for Node.
+    const head = bundle.slice(0, bundle.search(/^(?!import\b|\/\/|\s*$)/m));
+    assert.doesNotMatch(head, new RegExp(`\\bfrom\\s*${fsOrUrl}`));
+    assert.match(bundle, /getBuiltinModule\(name\)/);
 });

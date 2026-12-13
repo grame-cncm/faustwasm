@@ -944,6 +944,13 @@ const MUTANTS = [
         from: '                    bufferSize,\n                    workletURL\n                });',
         to: '                    bufferSize\n                });',
         tests: 'test/unit/worklet-url.test.mjs'
+    },
+    {
+        what: "instantiateFaustModuleFromFile imports fs by name, which a browser bundler resolves and warns it externalized",
+        file: 'src/instantiateFaustModuleFromFile.ts',
+        from: "await nodeBuiltin<typeof import('fs')>('fs');",
+        to: "await import('fs');",
+        tests: 'test/unit/load-module.test.mjs'
     }
 ];
 
