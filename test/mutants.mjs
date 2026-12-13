@@ -937,6 +937,13 @@ const MUTANTS = [
         from: '        if (!node) return node;\n        if (fftOptions.fftSize) {',
         to: '        if (!node || workletURL) return node;\n        if (fftOptions.fftSize) {',
         tests: 'test/unit/worklet-url.test.mjs'
+    },
+    {
+        what: 'createFaustNode drops workletURL for a polyphonic program, which then loads from a blob: URL',
+        file: 'src/FaustDspGenerator.ts',
+        from: '                    bufferSize,\n                    workletURL\n                });',
+        to: '                    bufferSize\n                });',
+        tests: 'test/unit/worklet-url.test.mjs'
     }
 ];
 

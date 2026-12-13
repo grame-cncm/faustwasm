@@ -17,7 +17,9 @@
  * - `createFFTNode` with `workletURL`: the application's module
  *   (`test/browser/fft-worklet.js`) imports `dist/worklet/faust-fft-processor.js`
  *   and registers it with its FFT (`test/browser/fft-utils.js`); the node
- *   renders what the `blob:` node renders with the same FFT, and the FFT runs.
+ *   renders what the `blob:` node renders with the same FFT, and the FFT runs;
+ * - `createFaustNode` with `workletURL` and the caller's `compiler`: the mono
+ *   or polyphonic node it picks from `[nvoices:N]` runs in the shared module.
  *
  * The same in a browser, under a Content Security Policy without `blob:`, is
  * `npm run test-browser` (test/browser/no-blob.mjs).
@@ -60,6 +62,7 @@ const {
     instantiateFaustModuleFromFile,
     LibFaust,
     FaustCompiler,
+    FaustDspGenerator,
     FaustMonoDspGenerator,
     FaustPolyDspGenerator
 } = await import('../../dist/esm/index.js');
@@ -532,4 +535,110 @@ test('the FFT options form needs an FFT, and the name the module registered', as
     assert.ok(node);
     assert.equal(blobs.length, 1);
     assert.equal(node.parameters.size, 6, 'its controls are AudioParams');
+});
+
+// ------------------------------------------------------------ createFaustNode
+
+test('createFaustNode with workletURL and a compiler: a mono node of the shared module', async () => {
+    const context = audioContext();
+    // An AudioWorklet node, though the declared type is any kind's interface
+    const node = /** @type {any} */ (
+        await new FaustDspGenerator().createFaustNode(context, {
+            name: 'cfn_mono',
+            code: FILTER,
+            compiler,
+            workletURL: WORKLET_URL
+        })
+    );
+    assert.ok(node);
+    assert.equal(node.parameters.size, 0, 'no AudioParam');
+    assert.deepEqual(context.audioWorklet.added, [WORKLET_URL]);
+    assert.deepEqual(blobs, [], 'no blob: URL');
+
+    const gain = pathOf(node, 'gain');
+    const events = [
+        { frame: 300, path: gain, value: 0.25 },
+        { frame: 1777, path: gain, value: 0.9 }
+    ];
+    for (const { frame, path: p, value } of events)
+        node.setParamValue(p, value, frame / SAMPLE_RATE);
+    const input = inputSignal(FRAMES);
+    const rendered = renderNode(node, FRAMES, [input]);
+
+    const generator = await monoGenerator('cfn_mono');
+    const offline = await generator.createOfflineProcessor(SAMPLE_RATE, BLOCK);
+    assert.ok(offline);
+    assertSame(
+        rendered,
+        offline.render([input], FRAMES, { events }),
+        'createFaustNode mono node'
+    );
+});
+
+test('createFaustNode with workletURL picks the poly processor for [nvoices:N]', async () => {
+    const code = `declare options "[nvoices:${VOICES}]";\n${INSTRUMENT}`;
+    const context = audioContext();
+    const node = /** @type {any} */ (
+        await new FaustDspGenerator().createFaustNode(context, {
+            name: 'cfn_poly',
+            code,
+            compiler,
+            workletURL: WORKLET_URL
+        })
+    );
+    assert.ok(node);
+    assert.equal(typeof node.keyOn, 'function', 'a polyphonic node');
+    assert.equal(node.parameters.size, 0, 'no AudioParam');
+    assert.deepEqual(context.audioWorklet.added, [WORKLET_URL]);
+    assert.deepEqual(blobs, [], 'no blob: URL');
+
+    node.keyOn(0, 60, 100, 200 / SAMPLE_RATE);
+    node.keyOn(0, 67, 80, 700 / SAMPLE_RATE);
+    node.keyOff(0, 60, 0, 1500 / SAMPLE_RATE);
+    const rendered = renderNode(node, FRAMES);
+
+    const generator = new FaustPolyDspGenerator();
+    await generator.compile(compiler, 'cfn_poly', code, '-ftz 2');
+    const offline = await generator.createOfflineProcessor(
+        SAMPLE_RATE,
+        BLOCK,
+        VOICES
+    );
+    assert.ok(offline);
+    assertSame(
+        rendered,
+        offline.render([], FRAMES, {
+            events: [
+                { frame: 200, apply: () => offline.keyOn(0, 60, 100) },
+                { frame: 700, apply: () => offline.keyOn(0, 67, 80) },
+                { frame: 1500, apply: () => offline.keyOff(0, 60, 0) }
+            ]
+        }),
+        'createFaustNode poly node'
+    );
+});
+
+test('createFaustNode without workletURL keeps the blob: module, and sp none', async () => {
+    const context = audioContext();
+    const generator = new FaustDspGenerator();
+    const node = /** @type {any} */ (
+        await generator.createFaustNode(context, {
+            name: 'cfn_blob',
+            code: FILTER,
+            compiler
+        })
+    );
+    assert.ok(node);
+    assert.equal(node.parameters.size, 2, 'one AudioParam per control');
+    assert.equal(blobs.length, 1);
+    const sp = await generator.createFaustNode(context, {
+        name: 'cfn_sp',
+        code: FILTER,
+        compiler,
+        sp: true,
+        bufferSize: BLOCK,
+        workletURL: WORKLET_URL
+    });
+    assert.ok(sp);
+    assert.equal(context.audioWorklet.added.length, 1, 'no module for sp');
 });

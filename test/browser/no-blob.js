@@ -16,7 +16,8 @@
  *
  * It compiles a mono and a poly program, renders each through its node in an
  * OfflineAudioContext, and requires the samples to match `FaustOfflineProcessor`
- * on the same input and the same schedule. No offline processor does FFT, so
+ * on the same input and the same schedule; the same for a poly program whose
+ * node `createFaustNode` creates, given the compiler and `workletURL`. No offline processor does FFT, so
  * the FFT node is held to the signal its program must give: the input, delayed
  * by the frames in flight, then filtered and attenuated by its controls. The
  * blob paths are tried too, and must be refused, or the policy was not in
@@ -148,6 +149,7 @@ const run = async () => {
         instantiateFaustModuleFromFile,
         LibFaust,
         FaustCompiler,
+        FaustDspGenerator,
         FaustMonoDspGenerator,
         FaustPolyDspGenerator
     } = faustwasm;
@@ -278,6 +280,56 @@ const run = async () => {
         );
     }
 
+    // B, createFaustNode: the poly node it picks from [nvoices:4]
+    {
+        const code = `declare options "[nvoices:4]";\n${INSTRUMENT}`;
+        const context = offlineContext(1);
+        const node = await new FaustDspGenerator().createFaustNode(context, {
+            name: 'auto',
+            code,
+            compiler,
+            workletURL: WORKLET_URL
+        });
+        check(
+            'createFaustNode: a poly node of the shared module',
+            node &&
+                typeof node.keyOn === 'function' &&
+                node.parameters.size === 0 &&
+                context.added.join() === WORKLET_URL,
+            node ? context.added.join(', ') : 'null'
+        );
+        node.connect(context.destination);
+        const volume = pathOf(node, 'volume');
+        const volumeAtStart = node.getParamValue(volume);
+        const schedule = [
+            [300, (dsp, t) => dsp.keyOn(0, 62, 110, t)],
+            [900, (dsp, t) => dsp.keyOn(0, 69, 90, t)],
+            [1300, (dsp, t) => dsp.setParamValue(volume, 0.3, t)],
+            [2500, (dsp, t) => dsp.keyOff(0, 62, 0, t)]
+        ];
+        for (const [frame, apply] of schedule) apply(node, frame / SAMPLE_RATE);
+        await barrier(node, volume, volumeAtStart);
+        const rendered = await context.startRendering();
+
+        const poly = new FaustPolyDspGenerator();
+        await poly.compile(compiler, 'auto', code, '-ftz 2');
+        const offline = await poly.createOfflineProcessor(
+            SAMPLE_RATE,
+            BLOCK,
+            4
+        );
+        compare(
+            'createFaustNode poly node = FaustOfflineProcessor',
+            rendered,
+            offline.render([], FRAMES, {
+                events: schedule.map(([frame, apply]) => ({
+                    frame,
+                    apply: () => apply(offline)
+                }))
+            })
+        );
+    }
+
     // B, FFT: the application's module, its FFT, the program's controls
     {
         const spectral = new FaustMonoDspGenerator();
@@ -369,6 +421,20 @@ const run = async () => {
             'the policy refuses createFFTNode without workletURL (blob: module)',
             error,
             error ? error.message || error.name : 'it loaded'
+        );
+    }
+    {
+        // Its own libfaust, from libfaust-wasm.js beside the page, imported
+        // from a blob: URL; it reports failure as null
+        const node = await new FaustDspGenerator().createFaustNode(
+            offlineContext(1),
+            'auto_blob',
+            OSC
+        );
+        check(
+            'the policy refuses createFaustNode without a compiler (blob: import)',
+            node === null,
+            node ? 'it loaded' : 'null'
         );
     }
     {

@@ -482,12 +482,14 @@ process = ba.pulsen(1, 10000) : pm.djembe(60, 0.3, 0.4, 1);
 - `instantiateFaustModule(FaustModule, { wasm, data })` instantiates libfaust from its emscripten module, imported the ordinary way from `libfaust-wasm/libfaust-wasm.mjs` (the ES module form of `libfaust-wasm.js`, which a bundler takes without a plugin), and from its two files, each given as an `ArrayBuffer`, a typed array, a `Blob`, a `Response`, or a URL to fetch.
 - `createNode(context, { workletURL })` runs the node in `dist/worklet/faust-processor.js`, one processor module for every program, which the application serves. It is added to a context once; each node brings its program (factory, JSON, compiled `WebAssembly.Module`) in its `processorOptions`. The polyphonic `createNode` takes the same option, with `voices`.
 - `createFFTNode(context, { workletURL })` does the same for an FFT node, with a module of the application's that registers the FFT processor with its FFT implementation (see [FFT nodes](#fft-nodes-without-blob-urls) below).
+- `createFaustNode(context, { name, code, compiler, workletURL })` compiles with the caller's compiler, built with `instantiateFaustModule`, instead of the libfaust it otherwise imports from a `blob:` URL, and creates the mono or polyphonic node it picks in the shared module.
 
 ```JavaScript
 import {
     instantiateFaustModule,
     LibFaust,
     FaustCompiler,
+    FaustDspGenerator,
     FaustMonoDspGenerator,
     FaustPolyDspGenerator
 } from "@grame/faustwasm";
@@ -508,6 +510,14 @@ const node = await mono.createNode(audioContext, { workletURL });
 const poly = new FaustPolyDspGenerator();
 await poly.compile(compiler, "instrument", instrumentCode, "-ftz 2");
 const instrument = await poly.createNode(audioContext, { voices: 8, workletURL });
+
+// Mono or polyphonic, from the [nvoices:N] option of the code
+const auto = await new FaustDspGenerator().createFaustNode(audioContext, {
+    name: "auto",
+    code,
+    compiler,
+    workletURL
+});
 ```
 
 The options object of `createNode` takes every argument of the positional form (`name`, `factory`, `sp`, `bufferSize`, `processorName`, `processorOptions`, and for the polyphonic one `voices`, `voiceFactory`, `mixerModule`, `effectFactory`), which keeps working as before: without `workletURL`, the processor is generated and loaded from a `blob:` URL. The file at `workletURL` has to come from the same version of the package as the code that creates the nodes.
@@ -516,7 +526,7 @@ What changes for a node of the shared module:
 - It has no AudioParams (`node.parameters` is empty), since its processor is registered before any program is known. `setParamValue(path, value, time)` writes the control by message, applied on the frame of `time` (see [Sample-accurate scheduling](#sample-accurate-scheduling)), and `getParamValue` returns the value last written, the control's `init` before that. What only an AudioParam offers is not available: ramps, and connecting a signal to a control.
 - `processorName` is not used.
 
-`FaustDspGenerator.createFaustNode` still loads from `blob:` URLs. Under Node, `libfaust-wasm.mjs` needs Node 20.16 or later; `instantiateFaustModule` takes the files as bytes there (`fs.readFileSync`), since Node's `fetch` reads no `file:` URL. The bundled variants (`dist/esm-bundle`, `dist/cjs-bundle`) export an `instantiateFaustModule` of their own, whose module and files default to the ones they embed, and which takes `{ wasm, data }` too.
+The options object of `createFaustNode` takes the arguments of its positional form (`name`, `code`, `sp`, `bufferSize`), which keeps working as before, with libfaust imported from a `blob:` URL and the processor generated. With `compiler` alone, only the processor comes from a `blob:` URL; with `workletURL` alone, only libfaust. Under Node, `libfaust-wasm.mjs` needs Node 20.16 or later; `instantiateFaustModule` takes the files as bytes there (`fs.readFileSync`), since Node's `fetch` reads no `file:` URL. The bundled variants (`dist/esm-bundle`, `dist/cjs-bundle`) export an `instantiateFaustModule` of their own, whose module and files default to the ones they embed, and which takes `{ wasm, data }` too.
 
 #### FFT nodes without `blob:` URLs
 
@@ -671,7 +681,7 @@ npx playwright install chromium
 npm run measure
 ```
 
-`test/browser/no-blob.mjs` checks the routes of [Without `blob:` URLs](#without-blob-urls-content-security-policy) in a real browser: it serves a page under `Content-Security-Policy: script-src 'self' 'wasm-unsafe-eval'`, which loads libfaust with `instantiateFaustModule`, compiles a mono and a polyphonic program, renders each through a node of the shared processor module in an `OfflineAudioContext`, and requires the samples to match `FaustOfflineProcessor` exactly. An FFT node of `test/browser/fft-worklet.js` must give back its input, then filter and attenuate it as its controls say. The three `blob:` routes must be refused. It launches an installed browser as a plain program, with no driver to install: Google Chrome (or Chromium) and Firefox headless, Safari in a tab of its own, which stays open:
+`test/browser/no-blob.mjs` checks the routes of [Without `blob:` URLs](#without-blob-urls-content-security-policy) in a real browser: it serves a page under `Content-Security-Policy: script-src 'self' 'wasm-unsafe-eval'`, which loads libfaust with `instantiateFaustModule`, compiles a mono and a polyphonic program, renders each through a node of the shared processor module in an `OfflineAudioContext`, and requires the samples to match `FaustOfflineProcessor` exactly. So must the polyphonic node `createFaustNode` creates. An FFT node of `test/browser/fft-worklet.js` must give back its input, then filter and attenuate it as its controls say. The four `blob:` routes must be refused. It launches an installed browser as a plain program, with no driver to install: Google Chrome (or Chromium) and Firefox headless, Safari in a tab of its own, which stays open:
 
 ```bash
 npm run test-browser
@@ -802,7 +812,7 @@ Without options, `render` is unchanged: `Float32Array` frames, and an optional c
 
 The high-level API provides convenient functions to compile a Faust DSP program and create its corresponding audio node, either monophonic or polyphonic.
 - using the appropriate `FaustMonoDspGenerator` or `FaustPolyDspGenerator` class, `createNode` explicitly builds a mono or polyphonic node.
-- `createFaustNode` automatically selects mono or polyphonic mode by inspecting the `[nvoices:N] `field in the DSP metadata.
+- `createFaustNode` automatically selects mono or polyphonic mode by inspecting the `[nvoices:N] `field in the DSP metadata. It also takes its arguments as one object, with a `compiler` and a `workletURL` to avoid `blob:` URLs (see [Without `blob:` URLs](#without-blob-urls-content-security-policy)).
 
 For offline rendering, `createOfflineProcessor` is available and supports both mono and polyphonic processing. FFT processing nodes can be created using `createFFTNode`.
 

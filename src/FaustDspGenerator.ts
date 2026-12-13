@@ -256,6 +256,25 @@ export interface GeneratorSupportingSoundfiles {
     getSoundfileList(): string[];
 }
 
+/** The arguments of `FaustDspGenerator.createFaustNode`, as one object. */
+export interface FaustNodeOptions extends FaustWorkletOptions {
+    /** DSP name, can be used for processorName */
+    name: string;
+    /** The DSP code */
+    code: string;
+    /** Whether to create a ScriptProcessorNode rather than an AudioWorkletNode */
+    sp?: boolean;
+    /** The buffer size in frames of a ScriptProcessorNode */
+    bufferSize?: number;
+    /**
+     * The compiler to compile `code` with. Without it, `createFaustNode`
+     * builds one, once, from `../libfaust-wasm/libfaust-wasm.js` relative to
+     * the page, with `instantiateFaustModuleFromFile`, which imports it from a
+     * `blob:` URL. With it and `workletURL`, no `blob:` URL is used.
+     */
+    compiler?: IFaustCompiler;
+}
+
 export interface IFaustDspGenerator {
     /**
      * Create a monophonic or polyphonic WebAudio node (either ScriptProcessorNode or AudioWorkletNode).
@@ -274,6 +293,20 @@ export interface IFaustDspGenerator {
         code: string,
         sp?: boolean,
         bufferSize?: number
+    ): Promise<IFaustMonoWebAudioNode | IFaustPolyWebAudioNode | null>;
+
+    /**
+     * Create a monophonic or polyphonic WebAudio node, with the arguments of
+     * the positional form above as one object, plus `workletURL`, which the
+     * node runs in (see `createNode`), and `compiler`, to compile with.
+     *
+     * @param context - the WebAudio context
+     * @param options - the node's options
+     * @returns the compiled monophonic or polyphonic WebAudio node or 'null' if failure
+     */
+    createFaustNode(
+        context: BaseAudioContext,
+        options: FaustNodeOptions
     ): Promise<IFaustMonoWebAudioNode | IFaustPolyWebAudioNode | null>;
 }
 
@@ -1579,14 +1612,38 @@ export class FaustDspGenerator implements IFaustDspGenerator {
      * or poly WebAudio node (ScriptProcessor or AudioWorklet depending on `sp`). Compilation uses a shared,
      * lazily-created libfaust instance to avoid repeatedly instantiating the WASM compiler.
      */
-    async createFaustNode(
+    createFaustNode(
+        context: BaseAudioContext,
+        options: FaustNodeOptions
+    ): Promise<IFaustMonoWebAudioNode | IFaustPolyWebAudioNode | null>;
+    createFaustNode(
         context: BaseAudioContext,
         name: string,
         code: string,
         sp?: boolean,
         bufferSize?: number
+    ): Promise<IFaustMonoWebAudioNode | IFaustPolyWebAudioNode | null>;
+    async createFaustNode(
+        context: BaseAudioContext,
+        nameOrOptions: string | FaustNodeOptions,
+        code?: string,
+        sp?: boolean,
+        bufferSize?: number
+    ): Promise<IFaustMonoWebAudioNode | IFaustPolyWebAudioNode | null> {
+        const options: FaustNodeOptions =
+            nameOrOptions !== null && typeof nameOrOptions === 'object'
+                ? nameOrOptions
+                : { name: nameOrOptions, code: code as string, sp, bufferSize };
+        return this.createFaustNodeAux(context, options);
+    }
+
+    private async createFaustNodeAux(
+        context: BaseAudioContext,
+        { name, code, sp, bufferSize, workletURL, compiler }: FaustNodeOptions
     ): Promise<IFaustMonoWebAudioNode | IFaustPolyWebAudioNode | null> {
         const getCompiler = async () => {
+            // The caller's, which may have loaded libfaust without blob:
+            if (compiler) return compiler;
             if (!FaustDspGenerator.compilerPromise) {
                 // Resolve libfaust-wasm assets relative to current script/page location (works in browser and bundlers).
                 // Falling back to document/baseURI keeps things working when import.meta.url is unavailable (es2019 target).
@@ -1648,26 +1705,22 @@ export class FaustDspGenerator implements IFaustDspGenerator {
                 if (!compiledPoly) return null;
 
                 // Poly creation: combine voice/effect factories, create node with requested SP/AWN and buffer size.
-                return await polyGenerator.createNode(
-                    context,
-                    nvoices,
+                return await polyGenerator.createNode(context, {
+                    voices: nvoices,
                     name,
-                    undefined,
-                    undefined,
-                    undefined,
                     sp,
-                    bufferSize
-                );
+                    bufferSize,
+                    workletURL
+                });
             }
 
             // Mono creation path when no polyphony hint is present.
-            return await monoGenerator.createNode(
-                context,
+            return await monoGenerator.createNode(context, {
                 name,
-                undefined,
                 sp,
-                bufferSize
-            );
+                bufferSize,
+                workletURL
+            });
         } catch (e) {
             console.error(e);
             return null;

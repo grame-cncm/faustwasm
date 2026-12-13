@@ -7,6 +7,7 @@ Release notes start at 0.21.0. Dates come from the version commits. Each version
 - Added `instantiateFaustModule(FaustModule, { wasm, data })` to the unbundled package, with `libfaust-wasm/libfaust-wasm.mjs`, the ES module form of `libfaust-wasm.js`: libfaust loads without a `blob:` import and without a bundler plugin. The bundled variants' `instantiateFaustModule` takes `{ wasm, data }` too.
 - Added a `workletURL` option to `createNode` (mono and poly), in a new options-object form: the node runs in `dist/worklet/faust-processor.js`, one processor module for every program, added once per context, instead of a processor generated per program and loaded from a `blob:` URL. With both, a page needs no `blob:` in its Content Security Policy.
 - Added a `workletURL` option to `createFFTNode`, in a new options-object form: the node runs in a module of the application that imports `dist/worklet/faust-fft-processor.js` and registers it with the application's FFT implementation (`registerFaustFFTProcessor(FFTUtils)`), instead of a module loaded from a `blob:` URL.
+- Added an options-object form to `FaustDspGenerator.createFaustNode`, with `workletURL` and `compiler`: with both, the node it picks (mono or polyphonic) runs in the shared module, compiled by the caller's compiler instead of a libfaust imported from a `blob:` URL.
 
 ## [0.23.2](https://github.com/grame-cncm/faustwasm/compare/e2cc1a3...3c05931) (2026-11-29)
 
