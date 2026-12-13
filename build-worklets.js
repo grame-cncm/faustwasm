@@ -20,10 +20,13 @@
  * the ones the generator prepends at run time: `faustData`, and `FFTUtils` for
  * the FFT processor.
  *
- * It also writes the shared processor module, `dist/worklet/faust-processor.js`
- * (from `src/worklet/sharedProcessor.ts`): a file rather than a string, which
- * an application serves and passes to `createNode` as `workletURL`, so that no
- * `blob:` URL is needed. Same options, plus a banner saying what it is.
+ * It also writes the shared processor modules, files rather than strings, which
+ * an application serves so that no `blob:` URL is needed:
+ * `dist/worklet/faust-processor.js` (from `src/worklet/sharedProcessor.ts`),
+ * passed to `createNode` as `workletURL`, and the ES module
+ * `dist/worklet/faust-fft-processor.js` (from `src/worklet/sharedFFTProcessor.ts`)
+ * with its declarations, which the application's own module imports for
+ * `createFFTNode`. Same options, plus a banner saying what each is.
  *
  * Every build script runs this first, some of them in parallel, so each file
  * is written atomically and only when its content changes.
@@ -45,19 +48,25 @@ const ENTRIES = {
 const outFile = path.join(__dirname, 'src/generated/workletSources.ts');
 const sharedEntry = 'src/worklet/sharedProcessor.ts';
 const sharedOutFile = path.join(__dirname, 'dist/worklet/faust-processor.js');
+const sharedFFTEntry = 'src/worklet/sharedFFTProcessor.ts';
+const sharedFFTOutFile = path.join(
+    __dirname,
+    'dist/worklet/faust-fft-processor.js'
+);
 
 /**
  * One processor module, bundled into a closed world.
  *
  * @param {string} entry
  * @param {string} [banner]
+ * @param {'iife' | 'esm'} [format] esm for a module that exports
  */
-const bundle = async (entry, banner) => {
+const bundle = async (entry, banner, format = 'iife') => {
     const result = await esbuild.build({
         entryPoints: [path.join(__dirname, entry)],
         bundle: true,
         write: false,
-        format: 'iife',
+        format,
         target: 'es2019',
         platform: 'browser',
         // Each source is a closed world, so renaming inside it is safe, and
@@ -103,4 +112,33 @@ writeIfChanged(
             '// program: serve this file and pass its URL to createNode as workletURL.\n' +
             '// Built from src/worklet/sharedProcessor.ts by build-worklets.js. Do not edit.'
     )
+);
+
+writeIfChanged(
+    sharedFFTOutFile,
+    await bundle(
+        sharedFFTEntry,
+        '// The FFT AudioWorklet processor module of @grame/faustwasm, shared by every\n' +
+            '// program: import it from a module of yours that calls\n' +
+            '// registerFaustFFTProcessor(FFTUtils), and pass that module to createFFTNode\n' +
+            '// as workletURL. Built from src/worklet/sharedFFTProcessor.ts by\n' +
+            '// build-worklets.js. Do not edit.',
+        'esm'
+    )
+);
+// Its one export, for an application written in TypeScript
+writeIfChanged(
+    sharedFFTOutFile.replace(/\.js$/, '.d.ts'),
+    `// Written by build-worklets.js. Do not edit.
+import type { FFTUtils } from '../esm/index.js';
+/**
+ * Register the FFT processor of createFFTNode's workletURL, with an FFT
+ * implementation, in the AudioWorkletGlobalScope this module runs in.
+ *
+ * @param FFTUtils the FFT implementation, as createFFTNode takes it
+ * @param processorName the name to register, '${'faustwasm-fft'}' by default; give
+ * the same one to createFFTNode as processorName when it is not the default
+ */
+export declare const registerFaustFFTProcessor: (FFTUtils: typeof FFTUtils, processorName?: string) => void;
+`
 );

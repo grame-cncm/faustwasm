@@ -13,7 +13,11 @@
  * - the node's own answers without AudioParams: `getParamValue`, and the
  *   negative `time` that `setParamValue` refuses;
  * - the positional form, and the options form without `workletURL`, keep
- *   the generated processor.
+ *   the generated processor;
+ * - `createFFTNode` with `workletURL`: the application's module
+ *   (`test/browser/fft-worklet.js`) imports `dist/worklet/faust-fft-processor.js`
+ *   and registers it with its FFT (`test/browser/fft-utils.js`); the node
+ *   renders what the `blob:` node renders with the same FFT, and the FFT runs.
  *
  * The same in a browser, under a Content Security Policy without `blob:`, is
  * `npm run test-browser` (test/browser/no-blob.mjs).
@@ -43,6 +47,11 @@ const WORKLET_URL = pathToFileURL(
     path.join(ROOT, 'dist', 'worklet', 'faust-processor.js')
 ).href;
 
+/** The application's FFT module, which registers the shared FFT processor. */
+const FFT_WORKLET_URL = pathToFileURL(
+    path.join(ROOT, 'test', 'browser', 'fft-worklet.js')
+).href;
+
 // Before the bundle is imported: the node classes read these globals as they
 // are defined
 installWebAudio(SAMPLE_RATE);
@@ -66,6 +75,16 @@ process = os.osc(hslider("freq", 440, 20, 3000, 1))
         * hslider("gain", 0.5, 0, 1, 0.01)
         * (button("gate") : en.adsr(0.01, 0.1, 0.9, 0.2));
 effect = _ * hslider("volume", 0.8, 0, 1, 0.01);`;
+
+/**
+ * A spectral program: three inputs per channel (real, imaginary, bin), two
+ * outputs (real, imaginary). It passes the bins below `cut`, times `gain`.
+ */
+const SPECTRAL = `process(r, i, b) = r * m, i * m
+with { m = hslider("gain", 1, 0, 1, 0.01) * (b < nentry("cut", 1000, 0, 1000, 1)); };`;
+
+/** The FFT of `test/browser/fft-utils.js`, the same on both routes. */
+const { default: FFTUtils } = await import('../browser/fft-utils.js');
 
 /** @type {any} */ let compiler;
 
@@ -336,4 +355,181 @@ test('a module that does not load fails with its URL, and can be tried again', a
         workletURL: WORKLET_URL
     });
     assert.ok(node);
+});
+
+// ---------------------------------------------------------------- FFT nodes
+
+/** 64-point frames, hop 16, periodic Hann: the input comes back 48 frames late */
+const FFT_OPTIONS = { fftSize: 64, fftOverlap: 4, defaultWindowFunction: 0 };
+const FFT_LATENCY = 48;
+
+/** Two sines, on bins 3 and 20 of a 64-point frame. */
+const binSines = (/** @type {number} */ length) =>
+    Float32Array.from(
+        { length },
+        (_, n) =>
+            0.5 * Math.sin((2 * Math.PI * 3 * n) / 64) +
+            0.3 * Math.sin((2 * Math.PI * 20 * n) / 64)
+    );
+
+/**
+ * Render an FFT node: one output channel per real and imaginary pair.
+ *
+ * Its processor obtains the FFT asynchronously (`getFFT`), and is silent until
+ * then: a turn of the event loop first, as a browser gives it before rendering.
+ *
+ * @param {any} node
+ * @param {Float32Array} input
+ */
+const renderFFT = async (node, input) => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return renderNode(node, input.length, [input], 1);
+};
+
+/**
+ * The cut at frame 1280 and the gain at 2560, both on a block: the `blob:`
+ * node also has them as AudioParams, which agree with the message there.
+ *
+ * @param {any} node
+ */
+const scheduleFFT = (node) => {
+    node.setParamValue(pathOf(node, 'cut'), 10, 1280 / SAMPLE_RATE);
+    node.setParamValue(pathOf(node, 'gain'), 0.5, 2560 / SAMPLE_RATE);
+};
+
+test('an FFT node of the application module renders what the blob: one renders', async () => {
+    const generator = await monoGenerator('fft_same', SPECTRAL);
+    const input = binSines(FRAMES);
+
+    const fromBlob = await generator.createFFTNode(
+        audioContext(),
+        FFTUtils,
+        'fft_same',
+        undefined, // the compiled factory
+        FFT_OPTIONS
+    );
+    assert.ok(fromBlob);
+    assert.equal(blobs.length, 1, 'the positional form loads from a blob:');
+    scheduleFFT(fromBlob);
+    const expected = await renderFFT(fromBlob, input);
+
+    resetClock();
+    const context = audioContext();
+    const node = await generator.createFFTNode(context, {
+        workletURL: FFT_WORKLET_URL,
+        fftOptions: FFT_OPTIONS
+    });
+    assert.ok(node);
+    assert.equal(blobs.length, 1, 'no blob: for the shared one');
+    assert.deepEqual(context.audioWorklet.added, [FFT_WORKLET_URL]);
+    // The program's controls are messages; the four FFT ones stay AudioParams,
+    // started at the node's options
+    assert.deepEqual([...node.parameters.keys()].sort(), [
+        'fftOverlap',
+        'fftSize',
+        'noIFFT',
+        'windowFunction'
+    ]);
+    assert.equal(node.parameters.get('fftSize')?.value, 64);
+    assert.equal(node.parameters.get('fftOverlap')?.value, 4);
+    assert.equal(node.parameters.get('windowFunction')?.value, 1);
+    scheduleFFT(node);
+    assertSame(await renderFFT(node, input), expected, 'shared FFT node');
+});
+
+test('the FFT node of the application module runs the FFT and the program', async () => {
+    const generator = await monoGenerator('fft_runs', SPECTRAL);
+    const input = binSines(FRAMES);
+    const node = await generator.createFFTNode(audioContext(), {
+        workletURL: FFT_WORKLET_URL,
+        fftOptions: FFT_OPTIONS
+    });
+    assert.ok(node);
+    assert.equal(node.getParamValue(pathOf(node, 'cut')), 1000);
+    scheduleFFT(node);
+    assert.equal(node.getParamValue(pathOf(node, 'gain')), 0.5);
+    const [output] = await renderFFT(node, input);
+
+    /**
+     * How far `output` strays from `expected(n)`, from frame `from` to `to`.
+     *
+     * @param {number} from
+     * @param {number} to
+     * @param {(n: number) => number} expected
+     */
+    const error = (from, to, expected) => {
+        let worst = 0;
+        for (let n = from; n < to; n += 1)
+            worst = Math.max(worst, Math.abs(output[n] - expected(n)));
+        return worst;
+    };
+    const low = (/** @type {number} */ n) =>
+        0.5 * Math.sin((2 * Math.PI * 3 * (n - FFT_LATENCY)) / 64);
+    // Once the frames fill: every bin passes, so the input comes back
+    assert.ok(error(256, 1280, (n) => input[n - FFT_LATENCY]) < 1e-6);
+    // The cut takes the bin-20 sine away, once the frames before it are out
+    const settled = 64 + FFT_LATENCY;
+    assert.ok(error(1280 + settled, 2560, low) < 1e-6);
+    // Then the gain halves what is left
+    assert.ok(error(2560 + settled, FRAMES, (n) => low(n) / 2) < 1e-6);
+});
+
+test('the FFT module is added once per context, apart from the mono one', async () => {
+    const one = await monoGenerator('fft_one', SPECTRAL);
+    const two = await monoGenerator(
+        'fft_two',
+        'process(r, i, b) = r * 0.5, i * 0.5;'
+    );
+    const mono = await monoGenerator('fft_mono');
+    const context = audioContext();
+    const nodes = await Promise.all([
+        one.createFFTNode(context, { workletURL: FFT_WORKLET_URL }),
+        two.createFFTNode(context, { workletURL: FFT_WORKLET_URL }),
+        mono.createNode(context, { workletURL: WORKLET_URL })
+    ]);
+    nodes.forEach((node) => assert.ok(node));
+    assert.deepEqual(context.audioWorklet.added, [
+        FFT_WORKLET_URL,
+        WORKLET_URL
+    ]);
+    assert.equal(blobs.length, 0);
+});
+
+test('the FFT options form needs an FFT, and the name the module registered', async () => {
+    const generator = await monoGenerator('fft_options', SPECTRAL);
+    const context = audioContext();
+    await assert.rejects(
+        generator.createFFTNode(context, { fftOptions: FFT_OPTIONS }),
+        (/** @type {Error} */ error) =>
+            error instanceof TypeError && /needs fftUtils/.test(error.message)
+    );
+    // The module registered the default name, not this one
+    await assert.rejects(
+        generator.createFFTNode(context, {
+            workletURL: FFT_WORKLET_URL,
+            processorName: 'elsewhere'
+        }),
+        (/** @type {Error} */ error) =>
+            error.message.includes('"elsewhere" did not register') &&
+            error.message.includes('registerFaustFFTProcessor')
+    );
+    assert.equal(blobs.length, 0);
+    // Registered under that name, by a module that called it with the name
+    const { registerFaustFFTProcessor } =
+        await import('../../dist/worklet/faust-fft-processor.js');
+    registerFaustFFTProcessor(FFTUtils, 'elsewhere');
+    assert.ok(
+        await generator.createFFTNode(context, {
+            workletURL: FFT_WORKLET_URL,
+            processorName: 'elsewhere'
+        })
+    );
+    // Without workletURL, the options form is the positional one
+    const node = await generator.createFFTNode(context, {
+        fftUtils: FFTUtils,
+        fftOptions: FFT_OPTIONS
+    });
+    assert.ok(node);
+    assert.equal(blobs.length, 1);
+    assert.equal(node.parameters.size, 6, 'its controls are AudioParams');
 });

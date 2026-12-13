@@ -65,6 +65,12 @@ export interface FaustAudioWorkletNodeOptions<
     processorOptions: Poly extends true
         ? FaustPolyAudioWorkletProcessorOptions
         : FaustMonoAudioWorkletProcessorOptions;
+    /**
+     * The processor is one of a shared module (`createNode`'s `workletURL`):
+     * it declares no AudioParam for the program's controls, so the node keeps
+     * their values itself. Not read by the processor.
+     */
+    sharedProcessor?: boolean;
 }
 export interface FaustMonoAudioWorkletNodeOptions extends AudioWorkletNodeOptions {
     processorOptions: FaustMonoAudioWorkletProcessorOptions;

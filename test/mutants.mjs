@@ -923,6 +923,20 @@ const MUTANTS = [
         from: 'this.fParamValues[item.address] = item.init || 0;',
         to: '{}',
         tests: 'test/unit/worklet-url.test.mjs'
+    },
+    {
+        what: 'an FFT node of the shared FFT module keeps no value of its controls, having no AudioParam for them',
+        file: 'src/FaustDspGenerator.ts',
+        from: '                        outputChannelCount: [Math.ceil(meta.outputs / 2)],\n                        sharedProcessor: true,',
+        to: '                        outputChannelCount: [Math.ceil(meta.outputs / 2)],',
+        tests: 'test/unit/worklet-url.test.mjs'
+    },
+    {
+        what: 'an FFT node of the shared FFT module starts its FFT AudioParams at their generic defaults, not at its fftOptions',
+        file: 'src/FaustDspGenerator.ts',
+        from: '        if (!node) return node;\n        if (fftOptions.fftSize) {',
+        to: '        if (!node || workletURL) return node;\n        if (fftOptions.fftSize) {',
+        tests: 'test/unit/worklet-url.test.mjs'
     }
 ];
 

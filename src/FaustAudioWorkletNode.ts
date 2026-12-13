@@ -18,10 +18,6 @@ import type {
     FaustUIItem
 } from './types';
 import { FaustAudioWorkletNodeCommunicator } from './FaustAudioWorkletCommunicator';
-import {
-    kSharedMonoProcessor,
-    kSharedPolyProcessor
-} from './worklet/sharedProcessorNames';
 
 /**
  * Base class for Monophonic and Polyphonic AudioWorkletNode
@@ -56,8 +52,9 @@ export class FaustAudioWorkletNode<
      */
     protected fAudioThreadValues: Record<string, number> = {};
     /**
-     * The node's own writes, for a node of the shared processor module: its
-     * processors declare no AudioParam (see `src/worklet/sharedProcessor.ts`),
+     * The node's own writes, for a node of a shared processor module: its
+     * processors declare no AudioParam for the program's controls (see
+     * `src/worklet/sharedProcessor.ts`),
      * so `getParamValue` answers from here what it otherwise reads from the
      * `AudioParam`, starting from each control's `init`. Null for a generated
      * processor.
@@ -100,8 +97,7 @@ export class FaustAudioWorkletNode<
         this.fNonFiniteHandler = null;
         this.fDescriptor = [];
         this.fParamAliases = {};
-        if (name === kSharedMonoProcessor || name === kSharedPolyProcessor)
-            this.fParamValues = {};
+        if (options.sharedProcessor) this.fParamValues = {};
 
         // Parse UI
         this.fInputsItems = [];

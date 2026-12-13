@@ -68,7 +68,11 @@ test('the npm package ships the Max examples, not what a user makes next to them
 test('the npm package ships the files that load Faust without blob: URLs', { timeout: 60000 }, () => {
     // Both are built, and ignored by git: only the `files` list of
     // package.json puts them in the package, from disk
-    for (const built of ['libfaust-wasm/libfaust-wasm.mjs', 'dist/worklet/faust-processor.js'])
+    for (const built of [
+        'libfaust-wasm/libfaust-wasm.mjs',
+        'dist/worklet/faust-processor.js',
+        'dist/worklet/faust-fft-processor.js'
+    ])
         assert.ok(fs.existsSync(path.join(ROOT, built)), `${built} has to have been built`);
     const result = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], {
         cwd: ROOT,
@@ -81,7 +85,9 @@ test('the npm package ships the files that load Faust without blob: URLs', { tim
         'libfaust-wasm/libfaust-wasm.d.mts',
         'libfaust-wasm/libfaust-wasm.wasm',
         'libfaust-wasm/libfaust-wasm.data',
-        'dist/worklet/faust-processor.js'
+        'dist/worklet/faust-processor.js',
+        'dist/worklet/faust-fft-processor.js',
+        'dist/worklet/faust-fft-processor.d.ts'
     ])
         assert.ok(files.includes(shipped), `${shipped} is shipped`);
 });

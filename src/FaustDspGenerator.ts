@@ -48,6 +48,7 @@ import {
 import instantiateFaustModuleFromFile from './instantiateFaustModuleFromFile';
 import LibFaust from './LibFaust';
 import {
+    kSharedFFTProcessor,
     kSharedMonoProcessor,
     kSharedPolyProcessor
 } from './worklet/sharedProcessorNames';
@@ -104,7 +105,8 @@ const gSharedWorkletModules = new WeakMap<
  */
 const addSharedWorkletModule = (
     context: BaseAudioContext,
-    url: string | URL
+    url: string | URL,
+    expected = kProcessorModule
 ): Promise<void> => {
     const key = String(url);
     let modules = gSharedWorkletModules.get(context);
@@ -119,8 +121,7 @@ const addSharedWorkletModule = (
             forget.delete(key);
             const failure = new Error(
                 `Faust: the AudioWorklet module at ${key} did not load. ` +
-                    `It has to be dist/worklet/faust-processor.js of the same version of ` +
-                    `@grame/faustwasm, served as JavaScript, from an origin the page's ` +
+                    `It has to be ${expected}, served as JavaScript, from an origin the page's ` +
                     `Content Security Policy allows in script-src. ` +
                     `Original error: ${error instanceof Error ? error.message : String(error)}`
             );
@@ -132,10 +133,26 @@ const addSharedWorkletModule = (
     return added;
 };
 
+/** `createFFTNode`'s positional form, whose second argument is the FFT class */
+const isFFTUtils = (
+    x: typeof FFTUtils | FaustFFTNodeOptions | null | undefined
+): x is typeof FFTUtils =>
+    typeof x === 'function' ||
+    typeof (x as typeof FFTUtils | null)?.getFFT === 'function';
+
+/** What `workletURL` has to serve, for a mono or poly node. */
+const kProcessorModule =
+    'dist/worklet/faust-processor.js of the same version of @grame/faustwasm';
+
+/** What `workletURL` has to serve, for an FFT node. */
+const kFFTProcessorModule =
+    'a module that imports dist/worklet/faust-fft-processor.js of the same ' +
+    'version of @grame/faustwasm and calls registerFaustFFTProcessor with ' +
+    'its FFTUtils, under the processorName given to createFFTNode if any';
+
 /** Appended to the error of a node whose shared processor did not register. */
-const sharedModuleCause = (url: string | URL) =>
-    `The module at ${String(url)} has to be dist/worklet/faust-processor.js ` +
-    `of the same version of @grame/faustwasm.`;
+const sharedModuleCause = (url: string | URL, expected = kProcessorModule) =>
+    `The module at ${String(url)} has to be ${expected}.`;
 
 /**
  * Where an AudioWorklet node finds its processor, for the `createNode` of
@@ -200,6 +217,28 @@ export interface FaustPolyNodeOptions<
     /** AudioWorklet Processor name, for a processor loaded from a `blob:` URL */
     processorName?: string;
     /** Additional AudioWorklet Processor options, `stopLevel` included */
+    processorOptions?: Record<string, any>;
+}
+
+/** The arguments of `FaustMonoDspGenerator.createFFTNode`, as one object. */
+export interface FaustFFTNodeOptions extends FaustWorkletOptions {
+    /**
+     * The FFT implementation, required without `workletURL`. With it, the
+     * module at `workletURL` brings its own (`registerFaustFFTProcessor`).
+     */
+    fftUtils?: typeof FFTUtils;
+    /** DSP name, can be used for processorName; default: the compiled one */
+    name?: string;
+    /** Default: the compiled factory */
+    factory?: LooseFaustDspFactory;
+    /** Initial FFT options */
+    fftOptions?: Partial<FaustFFTOptionsData>;
+    /**
+     * AudioWorklet Processor name. With `workletURL`, the name the module gave
+     * `registerFaustFFTProcessor`, when not its default.
+     */
+    processorName?: string;
+    /** Additional AudioWorklet Processor options */
     processorOptions?: Record<string, any>;
 }
 
@@ -315,6 +354,22 @@ export interface IFaustMonoDspGenerator extends GeneratorSupportingSoundfiles {
         fftOptions?: Partial<FaustFFTOptionsData>,
         processorName?: string,
         processorOptions?: Record<string, any>
+    ): Promise<FaustMonoAudioWorkletNode | null>;
+
+    /**
+     * Create an FFT node, with the arguments of the positional form above as
+     * one object, plus `workletURL`: the URL of a module of the application
+     * that registers the FFT processor with its FFT implementation, imported
+     * from `dist/worklet/faust-fft-processor.js`, instead of a module loaded
+     * from a `blob:` URL.
+     *
+     * @param context - the WebAudio context
+     * @param options - the node's options; `fftUtils` is required without `workletURL`
+     * @returns the compiled WebAudio node or 'null' if failure
+     */
+    createFFTNode(
+        context: BaseAudioContext,
+        options: FaustFFTNodeOptions
     ): Promise<FaustMonoAudioWorkletNode | null>;
 
     /**
@@ -622,6 +677,7 @@ export class FaustMonoDspGenerator implements IFaustMonoDspGenerator {
                 kSharedMonoProcessor,
                 () =>
                     new FaustMonoAudioWorkletNode(context, {
+                        sharedProcessor: true,
                         processorOptions: {
                             factory,
                             sampleSize,
@@ -691,14 +747,71 @@ ${monoProcessorSource}
         }
     }
 
-    async createFFTNode(
+    createFFTNode(
+        context: BaseAudioContext,
+        options: FaustFFTNodeOptions
+    ): Promise<FaustMonoAudioWorkletNode | null>;
+    createFFTNode(
+        context: BaseAudioContext,
+        fftUtils: typeof FFTUtils,
+        name?: string,
+        factory?: LooseFaustDspFactory,
+        fftOptions?: Partial<FaustFFTOptionsData>,
+        processorName?: string,
+        processorOptions?: Record<string, any>
+    ): Promise<FaustMonoAudioWorkletNode | null>;
+    createFFTNode(
+        context: BaseAudioContext,
+        fftUtilsOrOptions: typeof FFTUtils | FaustFFTNodeOptions,
+        ...rest: [
+            name?: string,
+            factory?: LooseFaustDspFactory,
+            fftOptions?: Partial<FaustFFTOptionsData>,
+            processorName?: string,
+            processorOptions?: Record<string, any>
+        ]
+    ) {
+        // FFTUtils is a class: anything else with no getFFT is the options
+        if (isFFTUtils(fftUtilsOrOptions))
+            return this.createFFTNodeAux(context, fftUtilsOrOptions, ...rest);
+        const {
+            fftUtils,
+            name,
+            factory,
+            fftOptions,
+            processorName,
+            processorOptions,
+            workletURL
+        } = fftUtilsOrOptions;
+        if (!workletURL && !fftUtils)
+            return Promise.reject(
+                new TypeError(
+                    'Faust: createFFTNode needs fftUtils, or a workletURL whose module brings its own'
+                )
+            );
+        return this.createFFTNodeAux(
+            context,
+            fftUtils as typeof FFTUtils,
+            name,
+            factory,
+            fftOptions,
+            // The shared processor goes by its own name, unless the module
+            // registered it under another
+            processorName ?? (workletURL ? kSharedFFTProcessor : undefined),
+            processorOptions,
+            workletURL
+        );
+    }
+
+    private async createFFTNodeAux(
         context: BaseAudioContext,
         fftUtils: typeof FFTUtils,
         name = this.name,
         factory = this.factory as LooseFaustDspFactory,
         fftOptions: Partial<FaustFFTOptionsData> = {},
         processorName = factory?.shaKey ? `${factory.shaKey}_fft` : name,
-        processorOptions: Record<string, any> = {}
+        processorOptions: Record<string, any> = {},
+        workletURL?: string | URL
     ): Promise<FaustMonoAudioWorkletNode | null> {
         if (!factory)
             throw new Error(
@@ -712,6 +825,79 @@ ${monoProcessorSource}
             factory.soundfiles || {},
             context
         );
+        let node: FaustMonoAudioWorkletNode | null;
+        if (workletURL) {
+            // The application's module, which registered the shared FFT
+            // processor with its FFT implementation
+            await addSharedWorkletModule(
+                context,
+                workletURL,
+                kFFTProcessorModule
+            );
+            node = createWorkletNode(
+                processorName,
+                () =>
+                    new FaustMonoAudioWorkletNode(context, {
+                        channelCount: Math.max(1, Math.ceil(meta.inputs / 3)),
+                        outputChannelCount: [Math.ceil(meta.outputs / 2)],
+                        sharedProcessor: true,
+                        processorOptions: {
+                            factory,
+                            sampleSize,
+                            ...processorOptions,
+                            // Last: the processor the node is made of
+                            name: processorName
+                        }
+                    }),
+                sharedModuleCause(workletURL, kFFTProcessorModule)
+            );
+        } else {
+            node = await this.createFFTBlobNode(
+                context,
+                fftUtils,
+                name,
+                factory,
+                meta,
+                sampleSize,
+                fftOptions,
+                processorName,
+                processorOptions
+            );
+        }
+        // The FFT AudioParams are declared with the processor, before the
+        // program and its options are known: the node starts them at its own
+        if (!node) return node;
+        if (fftOptions.fftSize) {
+            const param = node.parameters.get('fftSize');
+            if (param) param.value = fftOptions.fftSize;
+        }
+        if (fftOptions.fftOverlap) {
+            const param = node.parameters.get('fftOverlap');
+            if (param) param.value = fftOptions.fftOverlap;
+        }
+        if (typeof fftOptions.defaultWindowFunction === 'number') {
+            const param = node.parameters.get('windowFunction');
+            if (param) param.value = fftOptions.defaultWindowFunction + 1;
+        }
+        if (typeof fftOptions.noIFFT === 'boolean') {
+            const param = node.parameters.get('noIFFT');
+            if (param) param.value = +fftOptions.noIFFT;
+        }
+        return node;
+    }
+
+    /** The FFT node of a processor module loaded from a `blob:` URL */
+    private async createFFTBlobNode(
+        context: BaseAudioContext,
+        fftUtils: typeof FFTUtils,
+        name: string,
+        factory: LooseFaustDspFactory,
+        meta: FaustDspMeta,
+        sampleSize: number,
+        fftOptions: Partial<FaustFFTOptionsData>,
+        processorName: string,
+        processorOptions: Record<string, any>
+    ): Promise<FaustMonoAudioWorkletNode | null> {
         // Dynamically create AudioWorkletProcessor if code not yet created
         if (!FaustMonoDspGenerator.gWorkletProcessors.has(context))
             FaustMonoDspGenerator.gWorkletProcessors.set(context, new Set());
@@ -747,7 +933,7 @@ ${fftProcessorSource}
                 ?.add(processorName);
         }
         // Create the AWN
-        const node = createWorkletNode(
+        return createWorkletNode(
             processorName,
             () =>
                 new FaustMonoAudioWorkletNode(context, {
@@ -764,23 +950,6 @@ ${fftProcessorSource}
                 'from its source text alone: it may not refer to anything ' +
                 'outside its own body.'
         );
-        if (fftOptions.fftSize) {
-            const param = node.parameters.get('fftSize');
-            if (param) param.value = fftOptions.fftSize;
-        }
-        if (fftOptions.fftOverlap) {
-            const param = node.parameters.get('fftOverlap');
-            if (param) param.value = fftOptions.fftOverlap;
-        }
-        if (typeof fftOptions.defaultWindowFunction === 'number') {
-            const param = node.parameters.get('windowFunction');
-            if (param) param.value = fftOptions.defaultWindowFunction + 1;
-        }
-        if (typeof fftOptions.noIFFT === 'boolean') {
-            const param = node.parameters.get('noIFFT');
-            if (param) param.value = +fftOptions.noIFFT;
-        }
-        return node;
     }
 
     async createAudioWorkletProcessor(
@@ -1162,6 +1331,7 @@ process = adaptorIns(dsp_code.process) : dsp_code.effect : adaptorOuts(dsp_code.
                 kSharedPolyProcessor,
                 () =>
                     new FaustPolyAudioWorkletNode(context, {
+                        sharedProcessor: true,
                         processorOptions: {
                             voiceFactory,
                             mixerModule,

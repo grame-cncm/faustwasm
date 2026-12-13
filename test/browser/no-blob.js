@@ -9,12 +9,18 @@
  * - libfaust from `libfaust-wasm.mjs`, instantiated by `instantiateFaustModule`
  *   from the URLs of its two files;
  * - the AudioWorklet processors from `dist/worklet/faust-processor.js`, given
- *   to `createNode` as `workletURL`.
+ *   to `createNode` as `workletURL`;
+ * - the FFT processor from `fft-worklet.js`, the module an application writes:
+ *   it imports `dist/worklet/faust-fft-processor.js` and registers it with its
+ *   FFT (`fft-utils.js`), and is given to `createFFTNode` as `workletURL`.
  *
  * It compiles a mono and a poly program, renders each through its node in an
  * OfflineAudioContext, and requires the samples to match `FaustOfflineProcessor`
- * on the same input and the same schedule. The two blob paths are tried too, and
- * must be refused, or the policy was not in force and the rest proves nothing.
+ * on the same input and the same schedule. No offline processor does FFT, so
+ * the FFT node is held to the signal its program must give: the input, delayed
+ * by the frames in flight, then filtered and attenuated by its controls. The
+ * blob paths are tried too, and must be refused, or the policy was not in
+ * force and the rest proves nothing.
  *
  * The result goes back to the runner as a POST to /result.
  */
@@ -22,6 +28,18 @@ const SAMPLE_RATE = 48000;
 const BLOCK = 128;
 const FRAMES = BLOCK * 64;
 const WORKLET_URL = '/dist/worklet/faust-processor.js';
+const FFT_WORKLET_URL = '/test/browser/fft-worklet.js';
+
+/**
+ * Three inputs (real, imaginary, bin), two outputs (real, imaginary): the bins
+ * below `cut` pass, times `gain`.
+ */
+const SPECTRAL = `process(r, i, b) = r * m, i * m
+with { m = hslider("gain", 1, 0, 1, 0.01) * (b < nentry("cut", 1000, 0, 1000, 1)); };`;
+
+/** 64-point frames, hop 16, periodic Hann: the input comes back 48 frames late */
+const FFT_OPTIONS = { fftSize: 64, fftOverlap: 4, defaultWindowFunction: 0 };
+const FFT_LATENCY = 48;
 
 /** One input, two outputs, two controls. */
 const FILTER = `import("stdfaust.lib");
@@ -260,6 +278,67 @@ const run = async () => {
         );
     }
 
+    // B, FFT: the application's module, its FFT, the program's controls
+    {
+        const spectral = new FaustMonoDspGenerator();
+        check(
+            'spectral program compiles',
+            await spectral.compile(compiler, 'spectral', SPECTRAL, '-ftz 2'),
+            compiler.getErrorMessage()
+        );
+        const context = offlineContext(1);
+        const node = await spectral.createFFTNode(context, {
+            workletURL: FFT_WORKLET_URL,
+            fftOptions: FFT_OPTIONS
+        });
+        const params = node ? [...node.parameters.keys()].sort() : [];
+        check(
+            'FFT node of the application module, with the FFT AudioParams only',
+            params.join() === 'fftOverlap,fftSize,noIFFT,windowFunction' &&
+                context.added.join() === FFT_WORKLET_URL,
+            `${params.join(', ')}; added ${context.added.join(', ')}`
+        );
+        // Sines on bins 3 and 20 of a 64-point frame
+        const low = (n) => 0.5 * Math.sin((2 * Math.PI * 3 * n) / 64);
+        const sines = Float32Array.from(
+            { length: FRAMES },
+            (_, n) => low(n) + 0.3 * Math.sin((2 * Math.PI * 20 * n) / 64)
+        );
+        const buffer = context.createBuffer(1, FRAMES, SAMPLE_RATE);
+        buffer.copyToChannel(sines, 0);
+        const source = context.createBufferSource();
+        source.buffer = buffer;
+        source.connect(node);
+        node.connect(context.destination);
+        source.start(0);
+
+        const gain = pathOf(node, 'gain');
+        node.setParamValue(pathOf(node, 'cut'), 10, 1280 / SAMPLE_RATE);
+        node.setParamValue(gain, 0.5, 2560 / SAMPLE_RATE);
+        // The processor echoes a control once its FFT is there, so this also
+        // waits for `getFFT`
+        await barrier(node, gain, 1);
+        const output = (await context.startRendering()).getChannelData(0);
+
+        const error = (from, to, expected) => {
+            let worst = 0;
+            for (let n = from; n < to; n++)
+                worst = Math.max(worst, Math.abs(output[n] - expected(n)));
+            return worst;
+        };
+        const settled = 64 + FFT_LATENCY;
+        const errors = [
+            error(256, 1280, (n) => sines[n - FFT_LATENCY]),
+            error(1280 + settled, 2560, (n) => low(n - FFT_LATENCY)),
+            error(2560 + settled, FRAMES, (n) => low(n - FFT_LATENCY) / 2)
+        ];
+        check(
+            'FFT: the input comes back, then filtered by cut, then halved by gain',
+            errors.every((e) => e < 1e-5),
+            `worst errors ${errors.map((e) => e.toExponential(1)).join(', ')}`
+        );
+    }
+
     // The blob paths, which this policy has to refuse
     {
         const context = offlineContext(2);
@@ -271,6 +350,23 @@ const run = async () => {
         }
         check(
             'the policy refuses createNode without workletURL (blob: module)',
+            error,
+            error ? error.message || error.name : 'it loaded'
+        );
+    }
+    {
+        const { default: FFTUtils } =
+            await import('/test/browser/fft-utils.js');
+        const spectral = new FaustMonoDspGenerator();
+        await spectral.compile(compiler, 'spectral_blob', SPECTRAL, '-ftz 2');
+        let error = null;
+        try {
+            await spectral.createFFTNode(offlineContext(1), FFTUtils);
+        } catch (e) {
+            error = e;
+        }
+        check(
+            'the policy refuses createFFTNode without workletURL (blob: module)',
             error,
             error ? error.message || error.name : 'it loaded'
         );

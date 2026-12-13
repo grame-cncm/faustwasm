@@ -22,7 +22,6 @@
  * schedule anything.
  */
 import { resolveObjectURL } from 'node:buffer';
-import { readFile } from 'node:fs/promises';
 
 /** The render quantum, fixed by the Web Audio API. */
 export const BLOCK = 128;
@@ -108,6 +107,10 @@ class FakeAudioParam {
     }
     get value() {
         return this.valueAt(clock.frame / this.sampleRate);
+    }
+    /** As in a browser: a value from the current time on */
+    set value(value) {
+        this.setValueAtTime(value, clock.frame / this.sampleRate);
     }
     /**
      * The values one block sees, in the shape the browser hands `process`:
@@ -264,16 +267,20 @@ export class FakeAudioContext {
              * added without colliding with the first.
              *
              * A `file:` URL stands for a module a page would serve, such as
-             * the shared processor module of `workletURL`: its file is read
-             * and run the same way. Anything else fails, as a URL the browser
-             * cannot load does.
+             * the shared processor module of `workletURL`. It is imported, as
+             * a browser loads every worklet module, so that it may import
+             * others: the FFT one does. Node evaluates a URL once, so a second
+             * context does not run it again; the processors it registered stay
+             * known, which is what running it again would have given. Anything
+             * else fails, as a URL the browser cannot load does.
              *
-             * @param {string} url
+             * @param {string | URL} url
              */
             addModule: async (url) => {
+                url = String(url);
                 this.audioWorklet.added.push(url);
                 if (url.startsWith('file:')) {
-                    new Function(await readFile(new URL(url), 'utf8'))();
+                    await import(url);
                     return;
                 }
                 const blob = resolveObjectURL(url);
@@ -310,10 +317,16 @@ const blockOutputs = (channels, length) =>
  * @param {any} node
  * @param {number} frames - a whole number of blocks
  * @param {Float32Array[]} [inputs] - the whole input signal, per channel
+ * @param {number} [outputs] - the output channels, when not one per DSP
+ * output: an FFT node has one per real and imaginary pair
  * @returns {Float32Array[]} the rendered output, per channel
  */
-export const renderNode = (node, frames, inputs = []) => {
-    const outputs = node.getNumOutputs();
+export const renderNode = (
+    node,
+    frames,
+    inputs = [],
+    outputs = node.getNumOutputs()
+) => {
     const rendered = blockOutputs(outputs, frames);
     const size = node.onaudioprocess ? node.bufferSize : BLOCK;
 

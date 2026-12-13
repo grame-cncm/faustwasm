@@ -481,6 +481,7 @@ process = ba.pulsen(1, 10000) : pm.djembe(60, 0.3, 0.4, 1);
 
 - `instantiateFaustModule(FaustModule, { wasm, data })` instantiates libfaust from its emscripten module, imported the ordinary way from `libfaust-wasm/libfaust-wasm.mjs` (the ES module form of `libfaust-wasm.js`, which a bundler takes without a plugin), and from its two files, each given as an `ArrayBuffer`, a typed array, a `Blob`, a `Response`, or a URL to fetch.
 - `createNode(context, { workletURL })` runs the node in `dist/worklet/faust-processor.js`, one processor module for every program, which the application serves. It is added to a context once; each node brings its program (factory, JSON, compiled `WebAssembly.Module`) in its `processorOptions`. The polyphonic `createNode` takes the same option, with `voices`.
+- `createFFTNode(context, { workletURL })` does the same for an FFT node, with a module of the application's that registers the FFT processor with its FFT implementation (see [FFT nodes](#fft-nodes-without-blob-urls) below).
 
 ```JavaScript
 import {
@@ -515,7 +516,32 @@ What changes for a node of the shared module:
 - It has no AudioParams (`node.parameters` is empty), since its processor is registered before any program is known. `setParamValue(path, value, time)` writes the control by message, applied on the frame of `time` (see [Sample-accurate scheduling](#sample-accurate-scheduling)), and `getParamValue` returns the value last written, the control's `init` before that. What only an AudioParam offers is not available: ramps, and connecting a signal to a control.
 - `processorName` is not used.
 
-`createFFTNode` and `FaustDspGenerator.createFaustNode` still load from `blob:` URLs. Under Node, `libfaust-wasm.mjs` needs Node 20.16 or later; `instantiateFaustModule` takes the files as bytes there (`fs.readFileSync`), since Node's `fetch` reads no `file:` URL. The bundled variants (`dist/esm-bundle`, `dist/cjs-bundle`) export an `instantiateFaustModule` of their own, whose module and files default to the ones they embed, and which takes `{ wasm, data }` too.
+`FaustDspGenerator.createFaustNode` still loads from `blob:` URLs. Under Node, `libfaust-wasm.mjs` needs Node 20.16 or later; `instantiateFaustModule` takes the files as bytes there (`fs.readFileSync`), since Node's `fetch` reads no `file:` URL. The bundled variants (`dist/esm-bundle`, `dist/cjs-bundle`) export an `instantiateFaustModule` of their own, whose module and files default to the ones they embed, and which takes `{ wasm, data }` too.
+
+#### FFT nodes without `blob:` URLs
+
+The FFT processor runs an FFT implementation that the application provides, the `FFTUtils` class (see `test/web/fft.html` for one built on KissFFT). Without `workletURL`, `createFFTNode` sends that class to the AudioWorklet as its source text, in a module loaded from a `blob:` URL. With `workletURL`, the class arrives the way any code does: in a module of the application, which imports the processor from `dist/worklet/faust-fft-processor.js` and registers it with its `FFTUtils`:
+
+```JavaScript
+// fft-worklet.js, served by the application next to faust-fft-processor.js
+import { registerFaustFFTProcessor } from "./faust-fft-processor.js";
+import FFTUtils from "./fft-utils.js";
+
+registerFaustFFTProcessor(FFTUtils);
+```
+
+```JavaScript
+const spectral = new FaustMonoDspGenerator();
+await spectral.compile(compiler, "spectral", spectralCode, "-ftz 2");
+const node = await spectral.createFFTNode(audioContext, {
+    workletURL: "/fft-worklet.js",
+    fftOptions: { fftSize: 1024, fftOverlap: 4, defaultWindowFunction: 0 }
+});
+```
+
+`dist/worklet/faust-fft-processor.js` is an ES module, with its declarations in `faust-fft-processor.d.ts`; a worklet module may import others from the page's origin (`npm run test-browser` checks it in Chrome, Firefox and Safari). Its processor serves every program, so the module is added to a context once, and the FFT implementation is the same for all the FFT nodes of a context. `registerFaustFFTProcessor(FFTUtils, processorName)` takes another name as a second argument, for a context that needs two implementations; `createFFTNode` then takes it as `processorName`.
+
+The options object takes every argument of the positional form (`fftUtils`, `name`, `factory`, `fftOptions`, `processorName`, `processorOptions`); without `workletURL` it needs `fftUtils`, and goes the `blob:` way. A node of the shared FFT processor keeps the four AudioParams of the FFT (`fftSize`, `fftOverlap`, `windowFunction`, `noIFFT`), which do not depend on the program, but the program's own controls are messages, as for the mono and polyphonic shared processors; an FFT processor applies them on a block in any case.
 
 ### Steppable diagrams
 
@@ -645,7 +671,7 @@ npx playwright install chromium
 npm run measure
 ```
 
-`test/browser/no-blob.mjs` checks the routes of [Without `blob:` URLs](#without-blob-urls-content-security-policy) in a real browser: it serves a page under `Content-Security-Policy: script-src 'self' 'wasm-unsafe-eval'`, which loads libfaust with `instantiateFaustModule`, compiles a mono and a polyphonic program, renders each through a node of the shared processor module in an `OfflineAudioContext`, and requires the samples to match `FaustOfflineProcessor` exactly; the two `blob:` routes must be refused. It launches an installed browser as a plain program, with no driver to install: Google Chrome (or Chromium) and Firefox headless, Safari in a tab of its own, which stays open:
+`test/browser/no-blob.mjs` checks the routes of [Without `blob:` URLs](#without-blob-urls-content-security-policy) in a real browser: it serves a page under `Content-Security-Policy: script-src 'self' 'wasm-unsafe-eval'`, which loads libfaust with `instantiateFaustModule`, compiles a mono and a polyphonic program, renders each through a node of the shared processor module in an `OfflineAudioContext`, and requires the samples to match `FaustOfflineProcessor` exactly. An FFT node of `test/browser/fft-worklet.js` must give back its input, then filter and attenuate it as its controls say. The three `blob:` routes must be refused. It launches an installed browser as a plain program, with no driver to install: Google Chrome (or Chromium) and Firefox headless, Safari in a tab of its own, which stays open:
 
 ```bash
 npm run test-browser
