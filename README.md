@@ -10,6 +10,8 @@ Synthesizer and effect mono nodes, as well as [polyphonic](https://faustdoc.gram
 
 How fast the generated WebAssembly runs, against the C++ of the native Faust compiler: see the [benchmark page](https://grame-cncm.github.io/faustwasm/bench/) and [Performance](#performance).
 
+What changed from one version to the next: see [CHANGELOG.md](CHANGELOG.md), which the npm package includes.
+
 ## Usage
 
 Please use a stable version of [Node.js](https://nodejs.org) 16+ to work with this project.
