@@ -57,6 +57,7 @@
         "scripts",
         "src/*.js",
         "/fileutils.js",
+        "/CHANGELOG.md",
         "COPYING.txt"
     ],
     "author": "Grame-CNCM",
