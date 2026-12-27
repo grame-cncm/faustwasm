@@ -12,7 +12,9 @@
  */
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import * as fs from 'node:fs';
+import { createServer } from 'node:http';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -20,7 +22,8 @@ import {
     LibFaust,
     FaustCompiler,
     FaustBaseWebAudioDsp,
-    SoundfileReader
+    SoundfileReader,
+    WavEncoder
 } from '../../dist/esm/index.js';
 
 const ROOT = path.resolve(
@@ -228,4 +231,53 @@ test('with a location the page, its folder and the origin are tried', () => {
     } finally {
         delete (/** @type {any} */ (globalThis).location);
     }
+});
+
+test('soundfile loading skips invalid bases and tries each URL once', async (t) => {
+    const requests = [];
+    const wav = WavEncoder.encode([Float32Array.of(0, 0.5)], {
+        sampleRate: 48000,
+        float: true
+    });
+    const server = createServer((req, res) => {
+        requests.push(req.url);
+        if (req.url === '/sounds/kick.wav') res.end(new Uint8Array(wav));
+        else res.writeHead(404).end();
+    });
+    server.listen(0, '127.0.0.1');
+    t.after(() => server.close());
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const base = `http://127.0.0.1:${address.port}`;
+    const files = await SoundfileReader.loadSoundfiles(
+        {
+            ...meta,
+            meta: [
+                {
+                    soundfiles: `${base}/missing;./local;${base}/missing/;${base}/sounds`
+                }
+            ],
+            ui: [
+                {
+                    type: 'vgroup',
+                    label: 'kit',
+                    items: [
+                        {
+                            type: 'soundfile',
+                            label: 'kick',
+                            url: "{'kick.wav'}"
+                        }
+                    ]
+                }
+            ]
+        },
+        {},
+        /** @type {BaseAudioContext} */ ({})
+    );
+    assert.deepEqual(requests, ['/missing/kick.wav', '/sounds/kick.wav']);
+    assert.deepEqual(
+        files?.['kick.wav']?.audioBuffer[0],
+        Float32Array.of(0, 0.5)
+    );
 });

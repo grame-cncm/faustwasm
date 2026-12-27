@@ -146,14 +146,15 @@ class SoundfileReader {
         audioCtx: BaseAudioContext
     ): Promise<void> {
         if (soundfiles?.[filename]) return;
-        const urlsToCheck = [
-            filename,
-            ...[...metaUrls, ...this.fallbackPaths].map(
-                (path) =>
-                    new URL(filename, path.endsWith('/') ? path : `${path}/`)
-                        .href
-            )
-        ];
+        const urlsToCheck = new Set([filename]);
+        for (const path of [...metaUrls, ...this.fallbackPaths]) {
+            const base = path.endsWith('/') ? path : `${path}/`;
+            try {
+                urlsToCheck.add(new URL(filename, base).href);
+            } catch {
+                continue;
+            }
+        }
         // Try each candidate once to avoid double downloads (no preflight GET).
         let lastError: unknown = null;
         for (const url of urlsToCheck) {
