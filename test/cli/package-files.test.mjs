@@ -44,7 +44,9 @@ const packedFiles = () => {
         const transient = /ENOENT[^\n]*libfaust-wasm\.[\w-]+\.mjs/.test(result.stderr);
         if (result.status !== 0 && transient && attempt < 5) continue;
         assert.equal(result.status, 0, result.stderr);
-        return JSON.parse(result.stdout)[0].files.map((/** @type {{ path: string }} */ f) => f.path);
+        // An array up to npm 11, an object keyed by package name since npm 12.
+        const [packed] = Object.values(JSON.parse(result.stdout));
+        return packed.files.map((/** @type {{ path: string }} */ f) => f.path);
     }
 };
 
