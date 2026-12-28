@@ -281,3 +281,83 @@ test('soundfile loading skips invalid bases and tries each URL once', async (t) 
         Float32Array.of(0, 0.5)
     );
 });
+
+/**
+ * The URLs asked for `kick.wav`, in order, when none of them answers.
+ *
+ * @param {import('node:test').TestContext} t
+ * @param {{ href: string, origin: string }} page
+ * @param {string} soundfiles the value of `declare soundfiles`
+ */
+const candidatesFrom = async (t, page, soundfiles) => {
+    /** @type {string[]} */
+    const requests = [];
+    t.mock.method(globalThis, 'fetch', async (/** @type {string} */ url) => {
+        requests.push(url);
+        return new Response(null, { status: 404 });
+    });
+    t.mock.method(console, 'error', () => {});
+    globalThis.location = /** @type {any} */ (page);
+    try {
+        await SoundfileReader.loadSoundfiles(
+            {
+                ...meta,
+                meta: [{ soundfiles }],
+                ui: [
+                    {
+                        type: 'vgroup',
+                        label: 'kit',
+                        items: [
+                            {
+                                type: 'soundfile',
+                                label: 'kick',
+                                url: "{'kick.wav'}"
+                            }
+                        ]
+                    }
+                ]
+            },
+            {},
+            /** @type {BaseAudioContext} */ ({})
+        );
+    } finally {
+        delete (/** @type {any} */ (globalThis).location);
+    }
+    return requests;
+};
+
+test('relative paths of the metadata start from the page', async (t) => {
+    const requests = await candidatesFrom(
+        t,
+        {
+            href: 'https://example.org/apps/synth/index.html',
+            origin: 'https://example.org'
+        },
+        './local;drums/;../shared;/root;https://cdn.example.org/kit'
+    );
+    assert.deepEqual(requests, [
+        'kick.wav',
+        'https://example.org/apps/synth/local/kick.wav',
+        'https://example.org/apps/synth/drums/kick.wav',
+        'https://example.org/apps/shared/kick.wav',
+        'https://example.org/root/kick.wav',
+        'https://cdn.example.org/kit/kick.wav',
+        'https://example.org/apps/synth/index.html/kick.wav',
+        'https://example.org/apps/synth/kick.wav',
+        'https://example.org/kick.wav'
+    ]);
+});
+
+test('the "null" origin of a file: page is not taken for a folder', async (t) => {
+    const requests = await candidatesFrom(
+        t,
+        { href: 'file:///apps/synth/index.html', origin: 'null' },
+        './local'
+    );
+    assert.deepEqual(requests, [
+        'kick.wav',
+        'file:///apps/synth/local/kick.wav',
+        'file:///apps/synth/index.html/kick.wav',
+        'file:///apps/synth/kick.wav'
+    ]);
+});

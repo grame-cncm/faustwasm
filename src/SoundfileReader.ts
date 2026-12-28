@@ -147,14 +147,22 @@ class SoundfileReader {
     ): Promise<void> {
         if (soundfiles?.[filename]) return;
         const urlsToCheck = new Set([filename]);
-        for (const path of [...metaUrls, ...this.fallbackPaths]) {
-            const base = path.endsWith('/') ? path : `${path}/`;
+        const addCandidate = (path: string, root?: string) => {
+            const folder = path.endsWith('/') ? path : `${path}/`;
             try {
+                const base = new URL(folder, root);
                 urlsToCheck.add(new URL(filename, base).href);
             } catch {
-                continue;
+                // Not a usable base here: the other candidates still are.
             }
-        }
+        };
+        // A relative path of `declare soundfiles` starts from the page. The
+        // fallback paths are already absolute, or the "null" origin of a file:
+        // page, which must not be taken for the name of a folder.
+        const pageUrl =
+            typeof location !== 'undefined' ? location.href : undefined;
+        metaUrls.forEach((path) => addCandidate(path, pageUrl));
+        this.fallbackPaths.forEach((path) => addCandidate(path));
         // Try each candidate once to avoid double downloads (no preflight GET).
         let lastError: unknown = null;
         for (const url of urlsToCheck) {
