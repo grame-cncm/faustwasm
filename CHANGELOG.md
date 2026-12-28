@@ -2,7 +2,7 @@
 
 Release notes start at 0.21.0. Dates come from the version commits. Each version links to its full commit history since the previous release.
 
-## Unreleased
+## 0.25.2 (2026-12-28)
 
 - The npm package now includes this changelog.
 - A relative path in `declare soundfiles`, such as `./local`, is resolved against the URL of the page. A base URL that cannot be used no longer keeps the soundfiles from loading: it is skipped, and each remaining URL is tried once.
