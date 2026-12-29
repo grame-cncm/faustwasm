@@ -52,6 +52,8 @@ class WavDecoder {
             } else {
                 reader.skip(chunkSize);
             }
+            // RIFF chunk sizes exclude the pad byte before the next header.
+            if (chunkSize % 2) reader.skip(1);
         } while (audioData === null);
         return audioData;
     }
