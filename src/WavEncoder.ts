@@ -28,10 +28,11 @@ class WavEncoder {
         const bitDepth = float ? 32 : (options.bitDepth ?? 0) | 0 || 16;
         const byteDepth = bitDepth >> 3;
         const byteLength = length * numberOfChannels * byteDepth;
+        const padding = byteLength % 2;
         const AB = shared
             ? globalThis.SharedArrayBuffer || globalThis.ArrayBuffer
             : globalThis.ArrayBuffer;
-        const ab = new AB((44 + byteLength) * Uint8Array.BYTES_PER_ELEMENT);
+        const ab = new AB(44 + byteLength + padding);
         const dataView = new DataView(ab);
         const writer = new Writer(dataView);
         const format: Format = {

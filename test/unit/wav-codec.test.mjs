@@ -153,6 +153,37 @@ test('a zero-length signal encodes to a header and no data', () => {
     assert.equal(decoded.length, 0);
 });
 
+test('the decoder skips the pad byte after an odd-sized JUNK chunk', () => {
+    const wav = WavEncoder.encode([signal(8)], { sampleRate: SAMPLE_RATE });
+    const junk = Buffer.alloc(10);
+    junk.write('JUNK');
+    junk.writeUInt32LE(1, 4);
+
+    const padded = new Uint8Array(wav.byteLength + junk.length);
+    padded.set(new Uint8Array(wav, 0, 12));
+    padded.set(junk, 12);
+    padded.set(new Uint8Array(wav, 12), 12 + junk.length);
+    new DataView(padded.buffer).setUint32(4, padded.byteLength - 8, true);
+
+    assert.deepEqual(WavDecoder.decode(padded.buffer), WavDecoder.decode(wav));
+});
+
+for (const bitDepth of [8, 24]) {
+    test(`an odd-sized ${bitDepth}-bit data chunk is padded without adding a frame`, () => {
+        const wav = WavEncoder.encode([signal(3)], {
+            sampleRate: SAMPLE_RATE,
+            bitDepth
+        });
+        const view = new DataView(wav);
+        const dataBytes = 3 * (bitDepth / 8);
+        assert.equal(wav.byteLength, 44 + dataBytes + 1);
+        assert.equal(view.getUint32(4, true), wav.byteLength - 8);
+        assert.equal(view.getUint32(40, true), dataBytes);
+        assert.equal(view.getUint8(44 + dataBytes), 0);
+        assert.equal(WavDecoder.decode(wav).length, 3);
+    });
+}
+
 test('a buffer that is not RIFF is refused', () => {
     const notWav = new Uint8Array(64);
     notWav.set([0x4d, 0x5a, 0x00, 0x00]); // "MZ": a DOS executable
