@@ -2,7 +2,11 @@
 
 Release notes start at 0.21.0. Dates come from the version commits. Each version links to its full commit history since the previous release.
 
-## 0.25.2 (2026-12-28)
+## 0.25.3 (2026-12-29)
+
+- WAV files with an odd-sized chunk are read and written as RIFF requires, with a pad byte after the chunk. The decoder, used by `faust2sndfile -in` and by the soundfile loader, failed with a `RangeError` when such a chunk came before the audio data; the encoder now adds the byte after 8-bit or 24-bit data of odd size, without changing the frame count. A file that omits the pad byte before its audio data, which RIFF does not allow, is no longer read.
+
+## [0.25.2](https://github.com/grame-cncm/faustwasm/compare/8a564fc...09e761e) (2026-12-28)
 
 - A relative path in `declare soundfiles`, such as `./local`, is resolved against the URL of the page. A base URL that cannot be used no longer keeps the soundfiles from loading: it is skipped, and each remaining URL is tried once.
 
