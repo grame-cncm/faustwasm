@@ -2301,6 +2301,9 @@ export class FaustMonoWebAudioDsp
                 ) {
                     const dspInput = this.fInChannels[chan];
                     dspInput.set(input[chan]);
+                    // A short array would leave the previous block behind it
+                    if (input[chan].length < dspInput.length)
+                        dspInput.fill(0, input[chan].length);
                 }
             }
         }
@@ -3137,6 +3140,9 @@ export class FaustPolyWebAudioDsp
             ) {
                 const dspInput = this.fInChannels[chan];
                 dspInput.set(input[chan]);
+                // A short array would leave the previous block behind it
+                if (input[chan].length < dspInput.length)
+                    dspInput.fill(0, input[chan].length);
             }
         }
 
