@@ -359,3 +359,27 @@ test('a steal says nothing unless gDebug is set, as poly-dsp.h without POLY_DSP_
         console.log = log;
     }
 });
+
+test('render without options follows an input ending inside a block with silence', async () => {
+    const length = BLOCK + 6;
+    const input = Float32Array.from({ length }, (_, i) => i + 1);
+    const expected = Array.from({ length: BLOCK * 3 }, (_, i) =>
+        i < length ? i + 1 : 0
+    );
+
+    const monoOut = (await mono('process = _;')).render([input], BLOCK * 3)[0];
+    assert.deepEqual(Array.from(monoOut), expected, 'mono');
+
+    const generator = new FaustPolyDspGenerator();
+    await generator.compile(
+        compiler,
+        'thru',
+        'process = _ * button("gate"); effect = _;',
+        ''
+    );
+    const poly = await generator.createOfflineProcessor(SAMPLE_RATE, BLOCK, 1);
+    assert.ok(poly, 'the offline processor has to exist');
+    poly.keyOn(0, 60, 100);
+    const polyOut = poly.render([input], BLOCK * 3)[0];
+    assert.deepEqual(Array.from(polyOut), expected, 'poly');
+});
