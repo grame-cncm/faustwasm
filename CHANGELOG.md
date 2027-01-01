@@ -2,7 +2,11 @@
 
 Release notes start at 0.21.0. Dates come from the version commits. Each version links to its full commit history since the previous release.
 
-## 0.25.4 (2027-01-01)
+## 0.25.5 (2027-01-01)
+
+- WAV files with an extensible header (`WAVE_FORMAT_EXTENSIBLE`) are read, when they hold PCM or float samples: this is what ffmpeg writes for 24-bit, 32-bit integer and multichannel audio. The decoder, used by `faust2sndfile -in` and by the soundfile loader, rejected them with "Unsupported format in WAV file: 0xfffe".
+
+## [0.25.4](https://github.com/grame-cncm/faustwasm/compare/b4906b8...b7d8dc4) (2027-01-01)
 
 - An input that ends partway through a block is followed by silence in `FaustOfflineProcessor.render` without options, and so in `faust2sndfile -in`: the rest of that block repeated samples of the previous one. `compute` of the mono and polyphonic DSPs fills the rest of its buffer with zeros when an input array is shorter than it.
 
