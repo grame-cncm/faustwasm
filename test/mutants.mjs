@@ -100,6 +100,22 @@ const MUTANTS = [
         tests: 'test/unit/offline-timed.test.mjs'
     },
     {
+        what: 'a short input repeats the end of the previous block in the mono compute',
+        file: 'src/FaustWebAudioDsp.ts',
+        // From its line break on: only the indentation tells mono from poly
+        from: '\n                    if (input[chan].length < dspInput.length)\n                        dspInput.fill(0, input[chan].length);',
+        to: '',
+        tests: 'test/unit/offline-timed.test.mjs'
+    },
+    {
+        what: 'a short input repeats the end of the previous block in the polyphonic compute',
+        file: 'src/FaustWebAudioDsp.ts',
+        // From its line break on: only the indentation tells mono from poly
+        from: '\n                if (input[chan].length < dspInput.length)\n                    dspInput.fill(0, input[chan].length);',
+        to: '',
+        tests: 'test/unit/offline-timed.test.mjs'
+    },
+    {
         what: 'midiMessage receives every channel whatever setMidiChannel says',
         file: 'src/FaustWebAudioDsp.ts',
         from: 'this.fMidiChannel === 0 ||\n            status >= 0xf0',
