@@ -62,22 +62,32 @@ class WavDecoder {
             0x0001: 'lpcm',
             0x0003: 'lpcm'
         };
-        const formatId = reader.uint16();
-        if (!Object.prototype.hasOwnProperty.call(formats, formatId)) {
-            throw new TypeError(
-                'Unsupported format in WAV file: 0x' + formatId.toString(16)
-            );
-        }
+        let formatId = reader.uint16();
         const format: Format = {
-            formatId: formatId,
-            float: formatId === 0x0003,
+            formatId,
+            float: false,
             numberOfChannels: reader.uint16(),
             sampleRate: reader.uint32(),
             byteRate: reader.uint32(),
             blockSize: reader.uint16(),
             bitDepth: reader.uint16()
         };
-        reader.skip(chunkSize - 16);
+        let read = 16;
+        // WAVE_FORMAT_EXTENSIBLE: the format is the first two bytes of the
+        // sub-format, after the extension size, valid bits and channel mask
+        if (formatId === 0xfffe && chunkSize >= 40) {
+            reader.skip(8);
+            formatId = reader.uint16();
+            read += 10;
+        }
+        if (!Object.prototype.hasOwnProperty.call(formats, formatId)) {
+            throw new TypeError(
+                'Unsupported format in WAV file: 0x' + formatId.toString(16)
+            );
+        }
+        format.formatId = formatId;
+        format.float = formatId === 0x0003;
+        reader.skip(chunkSize - read);
         return format;
     }
     private static decodeData(
