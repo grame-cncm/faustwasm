@@ -1069,85 +1069,35 @@ export class FaustBaseWebAudioDsp implements IFaustBaseWebAudioDsp {
                 // Parse 'midi' metadata
                 if (midi) {
                     const strMidi = midi.trim();
-                    // `pitchwheel [<channel>]`, or `pitchbend`, as the C++
-                    // MidiUI reads them
-                    const matchedWheel = strMidi.match(
-                        /^(?:pitchwheel|pitchbend)(?:\s+(\d+))?$/
+                    // Read as the C++ MidiUI does with sscanf: any spacing, or
+                    // none, before the number, and whatever follows is ignored
+                    const wheel = strMidi.match(
+                        /^(?:pitchwheel|pitchbend)(?:\s*(\d+)|$)/
                     );
-                    if (matchedWheel) {
-                        this.fPitchwheelLabel.push({
-                            path: item.address,
-                            chan: matchedWheel[1]
-                                ? parseInt(matchedWheel[1])
-                                : 0,
-                            min,
-                            max
-                        });
-                    } else {
-                        // "ctrl num chan"
-                        const matched2 = strMidi.match(/^ctrl\s(\d+)\s(\d+)/);
-                        // "ctrl num"
-                        const matched1 = strMidi.match(/^ctrl\s(\d+)/);
-                        // match `key <note>[ <channel>]`
-                        const matchedKey = strMidi.match(
-                            /^key\s+(\d+)(?:\s+(\d+))?$/
-                        );
-                        //match `keyon <note>[ <channel>]`
-                        const matchedKeyOn = strMidi.match(
-                            /^keyon\s+(\d+)(?:\s+(\d+))?$/
-                        );
-                        //match `keyoff <note>[ <channel>]`
-                        const matchedKeyOff = strMidi.match(
-                            /^keyoff\s+(\d+)(?:\s+(\d+))?$/
-                        );
-                        if (matched2) {
-                            this.fCtrlLabel[parseInt(matched2[1])].push({
-                                path: item.address,
-                                chan: parseInt(matched2[2]),
-                                min,
-                                max
-                            });
-                        } else if (matched1) {
-                            this.fCtrlLabel[parseInt(matched1[1])].push({
-                                path: item.address,
-                                chan: 0,
-                                min,
-                                max
-                            });
-                        } else if (matchedKey) {
-                            const note = parseInt(matchedKey[1]);
-                            const channel = matchedKey[2]
-                                ? parseInt(matchedKey[2])
-                                : 0;
-                            this.fMidiKeyLabel[note].push({
-                                path: item.address,
-                                chan: channel,
-                                min,
-                                max
-                            });
-                        } else if (matchedKeyOn) {
-                            const note = parseInt(matchedKeyOn[1]);
-                            const channel = matchedKeyOn[2]
-                                ? parseInt(matchedKeyOn[2])
-                                : 0;
-                            this.fMidiKeyOnLabel[note].push({
-                                path: item.address,
-                                chan: channel,
-                                min,
-                                max
-                            });
-                        } else if (matchedKeyOff) {
-                            const note = parseInt(matchedKeyOff[1]);
-                            const channel = matchedKeyOff[2]
-                                ? parseInt(matchedKeyOff[2])
-                                : 0;
-                            this.fMidiKeyOffLabel[note].push({
-                                path: item.address,
-                                chan: channel,
-                                min,
-                                max
-                            });
-                        }
+                    const numbered = strMidi.match(
+                        /^(ctrl|keyon|keyoff|key)\s*(\d+)(?:\s+(\d+))?/
+                    );
+                    // Without a channel, 0: all of them
+                    const channel = wheel ? wheel[1] : numbered?.[3];
+                    const target = {
+                        path: item.address,
+                        chan: channel ? parseInt(channel) : 0,
+                        min,
+                        max
+                    };
+                    if (wheel) {
+                        this.fPitchwheelLabel.push(target);
+                    } else if (numbered) {
+                        const tables = {
+                            ctrl: this.fCtrlLabel,
+                            key: this.fMidiKeyLabel,
+                            keyon: this.fMidiKeyOnLabel,
+                            keyoff: this.fMidiKeyOffLabel
+                        };
+                        const table =
+                            tables[numbered[1] as keyof typeof tables];
+                        // No message carries a number above 127
+                        table[parseInt(numbered[2])]?.push(target);
                     }
                 }
 

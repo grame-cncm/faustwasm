@@ -137,6 +137,20 @@ const MUTANTS = [
         tests: 'test/unit/midi-channel.test.mjs'
     },
     {
+        what: 'two spaces before the channel of a [midi:ctrl] lose it',
+        file: 'src/FaustWebAudioDsp.ts',
+        from: '(ctrl|keyon|keyoff|key)\\s*(\\d+)(?:\\s+(\\d+))?/',
+        to: '(ctrl|keyon|keyoff|key)\\s*(\\d+)(?:\\s(\\d+))?/',
+        tests: 'test/unit/midi-metadata.test.mjs'
+    },
+    {
+        what: 'a MIDI number above 127 keeps the DSP from being created',
+        file: 'src/FaustWebAudioDsp.ts',
+        from: 'table[parseInt(numbered[2])]?.push(target);',
+        to: 'table[parseInt(numbered[2])].push(target);',
+        tests: 'test/unit/midi-metadata.test.mjs'
+    },
+    {
         what: 'the three-point interpolator takes the midpoint on the wrong side',
         file: 'src/FaustSensors.ts',
         from: 'return x < this.fMid',
