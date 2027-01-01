@@ -2,7 +2,11 @@
 
 Release notes start at 0.21.0. Dates come from the version commits. Each version links to its full commit history since the previous release.
 
-## 0.25.5 (2027-01-01)
+## 0.25.6 (2027-01-01)
+
+- `[midi:pitchwheel <channel>]` drives its control from the pitch wheel of that channel (1 to 16, or 0 for all of them), and `[midi:pitchbend]`, with or without a channel, is read as `[midi:pitchwheel]`, as the C++ `MidiUI` does. Only `[midi:pitchwheel]` alone worked: the other forms were ignored, so a program that already contains one now responds to the pitch wheel.
+
+## [0.25.5](https://github.com/grame-cncm/faustwasm/compare/b7d8dc4...b8e472f) (2027-01-01)
 
 - WAV files with an extensible header (`WAVE_FORMAT_EXTENSIBLE`) are read, when they hold PCM or float samples: this is what ffmpeg writes for 24-bit, 32-bit integer and multichannel audio. The decoder, used by `faust2sndfile -in` and by the soundfile loader, rejected them with "Unsupported format in WAV file: 0xfffe".
 
