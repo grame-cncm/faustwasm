@@ -5,6 +5,7 @@ Release notes start at 0.21.0. Dates come from the version commits. Each version
 ## 0.25.6 (2027-01-01)
 
 - `[midi:pitchwheel <channel>]` drives its control from the pitch wheel of that channel (1 to 16, or 0 for all of them), and `[midi:pitchbend]`, with or without a channel, is read as `[midi:pitchwheel]`, as the C++ `MidiUI` does. Only `[midi:pitchwheel]` alone worked: the other forms were ignored, so a program that already contains one now responds to the pitch wheel.
+- `[midi:ctrl]`, `[midi:key]`, `[midi:keyon]`, `[midi:keyoff]` and `[midi:pitchwheel]` are read with the spacing the C++ `MidiUI` accepts: any, or none, before the number, and what follows the last number is ignored. With two spaces before its channel, `[midi:ctrl 7  2]` followed every channel. A number above 127, such as `[midi:ctrl 200]`, has no effect, where it kept the DSP from being created.
 
 ## [0.25.5](https://github.com/grame-cncm/faustwasm/compare/b7d8dc4...b8e472f) (2027-01-01)
 
