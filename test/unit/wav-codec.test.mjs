@@ -294,3 +294,57 @@ test('digital full scale down survives every other depth too', () => {
         assert.equal(decoded.channelData[0][0], -1, `at ${bitDepth} bits`);
     }
 });
+
+/**
+ * The same file with a WAVE_FORMAT_EXTENSIBLE `fmt ` chunk, as ffmpeg writes
+ * for 24-bit, 32-bit integer and multichannel audio.
+ *
+ * @param {ArrayBufferLike} wav - A file of `WavEncoder`, its `fmt ` at byte 12
+ * @param {number} subFormat - The format the sub-format GUID names
+ */
+const extensible = (wav, subFormat) => {
+    const source = new Uint8Array(wav);
+    const out = new Uint8Array(source.length + 24);
+    out.set(source.subarray(0, 36));
+    out.set(source.subarray(36), 60);
+    const view = new DataView(out.buffer);
+    view.setUint32(4, out.length - 8, true);
+    view.setUint32(16, 40, true);
+    view.setUint16(20, 0xfffe, true);
+    view.setUint16(36, 22, true); // extension size
+    view.setUint16(38, view.getUint16(34, true), true); // valid bits
+    view.setUint16(44, subFormat, true);
+    // The rest of the GUID, the same for every format
+    out.set([0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113], 46);
+    return out.buffer;
+};
+
+test('an extensible fmt chunk decodes as its sub-format', () => {
+    const input = [signal(64, 0), signal(64, 1)];
+    for (const options of [
+        { bitDepth: 16 },
+        { bitDepth: 24 },
+        { bitDepth: 32 },
+        { float: true }
+    ]) {
+        const wav = WavEncoder.encode(input, {
+            sampleRate: SAMPLE_RATE,
+            ...options
+        });
+        const subFormat = options.float ? 3 : 1;
+        assert.deepEqual(
+            WavDecoder.decode(extensible(wav, subFormat)),
+            WavDecoder.decode(wav),
+            JSON.stringify(options)
+        );
+    }
+});
+
+test('an extensible fmt chunk of another sub-format is rejected', () => {
+    const wav = WavEncoder.encode([signal(8)], { sampleRate: SAMPLE_RATE });
+    // 6 is A-law
+    assert.throws(
+        () => WavDecoder.decode(extensible(wav, 6)),
+        /Unsupported format in WAV file: 0x6/
+    );
+});
