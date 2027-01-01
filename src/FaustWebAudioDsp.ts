@@ -1069,25 +1069,20 @@ export class FaustBaseWebAudioDsp implements IFaustBaseWebAudioDsp {
                 // Parse 'midi' metadata
                 if (midi) {
                     const strMidi = midi.trim();
-                    if (strMidi === 'pitchwheel') {
-                        const matched = strMidi.match(/^pitchwheel\s(\d+)/);
-                        // "pitchwheel chan"
-                        if (matched) {
-                            this.fPitchwheelLabel.push({
-                                path: item.address,
-                                chan: parseInt(matched[1]),
-                                min,
-                                max
-                            });
-                            // "pitchwheel"
-                        } else {
-                            this.fPitchwheelLabel.push({
-                                path: item.address,
-                                chan: 0,
-                                min,
-                                max
-                            });
-                        }
+                    // `pitchwheel [<channel>]`, or `pitchbend`, as the C++
+                    // MidiUI reads them
+                    const matchedWheel = strMidi.match(
+                        /^(?:pitchwheel|pitchbend)(?:\s+(\d+))?$/
+                    );
+                    if (matchedWheel) {
+                        this.fPitchwheelLabel.push({
+                            path: item.address,
+                            chan: matchedWheel[1]
+                                ? parseInt(matchedWheel[1])
+                                : 0,
+                            min,
+                            max
+                        });
                     } else {
                         // "ctrl num chan"
                         const matched2 = strMidi.match(/^ctrl\s(\d+)\s(\d+)/);

@@ -81,3 +81,16 @@ test('a slider keeps its own range', () => {
     dsp.ctrlChange(0, 7, 127);
     assert.deepEqual(set, [['/probe/v', 20]]);
 });
+
+test('a pitch wheel mapping takes a channel, and pitchbend is the same', () => {
+    for (const name of ['pitchwheel', 'pitchbend']) {
+        const { dsp, set } = dspWith([
+            { type: 'checkbox', label: 'c', address: '/probe/c', index: 0, meta: [{ midi: `${name} 2` }] }
+        ]);
+        // Channels are 1..16 in the metadata, 0..15 in the calls
+        dsp.pitchWheel(0, 16383);
+        assert.deepEqual(set, [], `${name} 2 ignores channel 1`);
+        dsp.pitchWheel(1, 16383);
+        assert.deepEqual(set, [['/probe/c', 1]], `${name} 2 follows channel 2`);
+    }
+});
